@@ -1,0 +1,34 @@
+services:
+  turnsolver:
+    build: .
+    ports:
+      # The API has no authentication: use "127.0.0.1:8191:8191" for local use only.
+      - "8191:8191"
+    shm_size: "1gb" # Chromium
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8191/health', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # Uncomment what you need (see docs/USAGE.md).
+    # environment:
+    #   TURNSOLVER_MAX_BROWSERS: "2"
+    #   TURNSOLVER_DLPROTECT_CACHE_DIR: /data/dlprotect-cache
+    #   LOADIX_MNEMONIC: ""
+    #   LOADIX_EMAIL: ""
+    #   LOADIX_PASSWORD: ""
+    #   LOADIX_USERNAME: ""
+    #   LOADIX_URL: ""
+    #   LOADIX_API_URL: ""
+    #   LOADIX_TURNSTILE_SITE_KEY: ""
+    # volumes:
+    #   - dlprotect-cache:/data/dlprotect-cache
+
+# volumes:
+#   dlprotect-cache:

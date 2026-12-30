@@ -1,0 +1,51 @@
+"""Runtime settings, read from ``TURNSOLVER_*`` environment variables."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="TURNSOLVER_", extra="ignore")
+
+    host: str = "127.0.0.1"
+    port: int = Field(8191, ge=1, le=65535)
+    log_level: str = "INFO"
+    # "*" loads every in-tree addon. Env form: "*", "turnstile,loadix" or a JSON list.
+    addons_enabled: Annotated[Literal["*"] | list[str], NoDecode] = "*"
+    # Browsers that may exist at once. Sessions keep theirs, so they are limited to
+    # max_browsers - 1 to leave one slot to requests without a session. With
+    # max_browsers = 1, sessions and other requests share the only slot.
+    max_browsers: int = Field(2, ge=1)
+    # Lifetime of a session created without session_ttl_minutes.
+    session_ttl_minutes: int = Field(30, ge=1)
+    # Upper bound of a request's maxTimeout.
+    max_timeout_ms: int = Field(180000, ge=1000)
+    headless: bool = True
+    # Start the browser with --no-sandbox even when not root (e.g. in a container).
+    no_sandbox: bool = False
+    # May embed credentials, hence excluded from repr.
+    proxy_url: str | None = Field(None, repr=False)
+    browser_bin: Path | None = None
+
+    @field_validator("addons_enabled", mode="before")
+    @classmethod
+    def _parse_addons(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        value = value.strip()
+        if value == "*":
+            return "*"
+        if value.startswith("["):
+            return json.loads(value)
+        return [name.strip() for name in value.split(",") if name.strip()]
+
+    @field_validator("proxy_url", "browser_bin", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: Any) -> Any:
+        return None if value == "" else value
