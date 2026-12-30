@@ -122,8 +122,9 @@ async def _read_site_key(site_url: str, options: dict[str, Any]) -> str | None:
     return None
 
 
-async def get_turnstile_token(ctx: AddonContext, action: str | None = None) -> str:
-    config = LoadixConfig.from_env()
+async def get_turnstile_token(
+    ctx: AddonContext, config: LoadixConfig, action: str | None = None
+) -> str:
     proxy = parse_proxy(None, ctx.settings.proxy_url)
     site_key = await get_site_key(config, proxy)
     try:

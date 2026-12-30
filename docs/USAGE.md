@@ -152,6 +152,15 @@ curl -s http://127.0.0.1:8191/resolve/cache/stats
 
 Le cache n'est actif que si `TURNSOLVER_DLPROTECT_CACHE_DIR` est défini.
 
+### loadix : identifiants
+
+turnsolver ne détient **aucun identifiant Loadix** : l'appelant les fournit dans le corps de
+chaque requête de connexion. Ils servent le temps de l'appel, ne sont ni stockés ni
+journalisés, et aucune variable d'environnement n'est lue pour eux.
+
+L'API du service est en HTTP et sans authentification : les identifiants y circulent en
+clair. Gardez-la en local ou derrière un proxy TLS.
+
 ### loadix : GET /loadix/status
 
 ```sh
@@ -159,17 +168,36 @@ curl -s http://127.0.0.1:8191/loadix/status
 ```
 
 ```json
-{"configured": true, "method": "bip39", "site_url": "https://loadix.cc", "api_url": "https://api.loadix.cc"}
+{"credentials": "per-request", "methods": ["bip39", "email"], "site_url": "https://loadix.cc", "api_url": "https://api.loadix.cc"}
 ```
 
-`method` vaut `bip39` (si `LOADIX_MNEMONIC` est défini, prioritaire), `email`
-(`LOADIX_EMAIL` et `LOADIX_PASSWORD`) ou `null`. Aucun appel à Loadix n'est fait.
+Aucun appel à Loadix n'est fait.
 
 ### loadix : POST /loadix/login
 
+| Champ | Rôle |
+|---|---|
+| `mnemonic` | Phrase BIP39 (méthode `bip39`, prioritaire) |
+| `email`, `password` | Méthode `email` |
+| `username` | `bip39` seulement : utilisé au second essai si l'API répond `username_required` |
+| `site_url` | Site Loadix (`https://loadix.cc` par défaut) |
+| `api_url` | API Loadix (`https://api.loadix.cc` par défaut), qui reçoit les identifiants |
+| `site_key` | Clé Turnstile de repli si elle n'est pas lue dans le code du site |
+
+Il faut `mnemonic`, ou `email` et `password`.
+
 ```sh
-curl -s -X POST http://127.0.0.1:8191/loadix/login
+# phrase BIP39
+curl -s http://127.0.0.1:8191/loadix/login -H 'Content-Type: application/json' \
+  -d '{"mnemonic": "mot1 mot2 ... mot12"}'
+
+# adresse et mot de passe
+curl -s http://127.0.0.1:8191/loadix/login -H 'Content-Type: application/json' \
+  -d '{"email": "vous@example.com", "password": "votre-mot-de-passe"}'
 ```
+
+Pour éviter de laisser le secret dans l'historique du shell, lisez le corps depuis un
+fichier protégé : `-d @identifiants.json`.
 
 ```json
 {
@@ -181,13 +209,12 @@ curl -s -X POST http://127.0.0.1:8191/loadix/login
 ```
 
 `user` n'est présent que si l'API le renvoie. La réponse contient des jetons de connexion :
-protégez l'accès au service. `LOADIX_USERNAME` n'est utilisé qu'en `bip39`, au second essai,
-quand l'API répond `username_required`.
+protégez l'accès au service.
 
 ### loadix : POST /loadix/turnstile
 
 Renvoie un jeton Turnstile pour le site Loadix. Les identifiants ne sont pas nécessaires.
-Le corps est facultatif.
+Le corps est facultatif : `action`, `site_url`, `site_key` (clé de repli).
 
 ```sh
 curl -s -X POST http://127.0.0.1:8191/loadix/turnstile
@@ -202,10 +229,12 @@ curl -s -X POST http://127.0.0.1:8191/loadix/turnstile \
 ### Erreurs loadix
 
 ```json
-{"error": "set LOADIX_MNEMONIC, or LOADIX_EMAIL and LOADIX_PASSWORD", "code": "not_configured"}
+{"error": "send a mnemonic, or an email and a password, in the request body", "code": "no_credentials"}
 ```
 
-HTTP 503 pour `not_configured`, 502 sinon. Codes produits par le service :
+HTTP 400 pour `no_credentials` et `invalid_request` (corps illisible, ou `site_url` /
+`api_url` qui n'est pas une URL `http` ou `https` ; les valeurs reçues ne sont pas renvoyées),
+502 sinon. Autres codes produits par le service :
 `turnstile_timeout`, `invalid_challenge`, `browser_error`, `missing_dependency`,
 `internal_error`, `http_<code>` ; les autres sont ceux renvoyés par l'API Loadix.
 
@@ -227,13 +256,6 @@ Tout se règle par variables d'environnement (aucun fichier `.env` n'est lu par 
 | `TURNSOLVER_MAX_TIMEOUT_MS` | `180000` | Plafond du `maxTimeout` d'une requête |
 | `TURNSOLVER_NO_SANDBOX` | `false` | Lance le navigateur avec `--no-sandbox` (automatique en root ; `true` dans l'image) |
 | `TURNSOLVER_DLPROTECT_CACHE_DIR` | vide (cache désactivé) | Dossier du cache dl-protect, un fichier JSON par lien |
-| `LOADIX_URL` | `https://loadix.cc` | Site Loadix |
-| `LOADIX_API_URL` | `https://api.loadix.cc` | API Loadix |
-| `LOADIX_MNEMONIC` | vide | Phrase BIP39 (méthode `bip39`) |
-| `LOADIX_EMAIL` | vide | Adresse (méthode `email`) |
-| `LOADIX_PASSWORD` | vide | Mot de passe (méthode `email`) |
-| `LOADIX_USERNAME` | vide | Nom d'utilisateur si l'API le réclame (`bip39`) |
-| `LOADIX_TURNSTILE_SITE_KEY` | `0x4AAAAAADTu9hM5h3O5lXFH` | Clé de repli si elle n'est pas lue dans le code du site |
 
 Les extras Python conditionnent les fonctions : `browser` (nodriver), `vision` (OpenCV,
 solveur Turnstile), `loadix` (signature BIP39). L'image Docker les installe tous.

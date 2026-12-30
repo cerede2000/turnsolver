@@ -198,10 +198,10 @@ def test_metrics(client):
 
 def test_addon_routes(client):
     assert client.post("/resolve", json={}).status_code == 422
-    assert client.get("/loadix/status").json()["configured"] is False
+    assert client.get("/loadix/status").json()["credentials"] == "per-request"
     response = client.post("/loadix/login")
-    assert response.status_code == 503
-    assert response.json()["code"] == "not_configured"
+    assert response.status_code == 400
+    assert response.json()["code"] == "no_credentials"
 
 
 def test_disabled_addon_has_no_route(fake_curl):

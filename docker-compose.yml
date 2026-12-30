@@ -20,13 +20,6 @@ services:
     # environment:
     #   TURNSOLVER_MAX_BROWSERS: "2"
     #   TURNSOLVER_DLPROTECT_CACHE_DIR: /data/dlprotect-cache
-    #   LOADIX_MNEMONIC: ""
-    #   LOADIX_EMAIL: ""
-    #   LOADIX_PASSWORD: ""
-    #   LOADIX_USERNAME: ""
-    #   LOADIX_URL: ""
-    #   LOADIX_API_URL: ""
-    #   LOADIX_TURNSTILE_SITE_KEY: ""
     # volumes:
     #   - dlprotect-cache:/data/dlprotect-cache
 

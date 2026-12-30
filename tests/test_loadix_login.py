@@ -7,6 +7,7 @@ import pytest
 from curl_cffi import requests as curl_requests
 from fastapi.testclient import TestClient
 
+from turnsolver.addons import loadix
 from turnsolver.addons.loadix import login, turnstile_token
 from turnsolver.app import build_app
 from turnsolver.config import Settings
@@ -72,7 +73,7 @@ def fake_api(monkeypatch):
 def tokens(monkeypatch):
     calls = []
 
-    async def token(ctx, action=None):
+    async def token(ctx, config, action=None):
         calls.append(action)
         return "tok"
 
@@ -85,29 +86,22 @@ def loadix_client():
     return TestClient(build_app(Settings()))
 
 
-def test_status(monkeypatch, loadix_client):
+def test_status(loadix_client):
     assert loadix_client.get("/loadix/status").json() == {
-        "configured": False,
-        "method": None,
+        "credentials": "per-request",
+        "methods": ["bip39", "email"],
         "site_url": "https://loadix.cc",
         "api_url": "https://api.loadix.cc",
     }
-    monkeypatch.setenv("LOADIX_EMAIL", "a@example.test")
-    assert loadix_client.get("/loadix/status").json()["configured"] is False
-    monkeypatch.setenv("LOADIX_PASSWORD", "pw")
-    assert loadix_client.get("/loadix/status").json()["method"] == "email"
-    monkeypatch.setenv("LOADIX_MNEMONIC", MNEMONIC)
-    body = loadix_client.get("/loadix/status").json()
-    assert body["configured"] is True and body["method"] == "bip39"
 
 
 @needs_ecdsa
-def test_bip39_login(monkeypatch, fake_api, tokens, loadix_client, caplog):
-    monkeypatch.setenv("LOADIX_MNEMONIC", MNEMONIC)
-    monkeypatch.setenv("LOADIX_API_URL", "https://api.example/")
+def test_bip39_login(fake_api, tokens, loadix_client, caplog):
     api = fake_api()
     with caplog.at_level(logging.DEBUG):
-        response = loadix_client.post("/loadix/login")
+        response = loadix_client.post(
+            "/loadix/login", json={"mnemonic": MNEMONIC, "api_url": "https://api.example/"}
+        )
     assert response.json() == {
         "accessToken": "access",
         "refreshCookie": "refresh=r1",
@@ -128,34 +122,125 @@ def test_bip39_login(monkeypatch, fake_api, tokens, loadix_client, caplog):
 
 
 @needs_ecdsa
-def test_username_required_is_retried_with_a_new_token(
-    monkeypatch, fake_api, tokens, loadix_client
-):
-    monkeypatch.setenv("LOADIX_MNEMONIC", MNEMONIC)
-    monkeypatch.setenv("LOADIX_USERNAME", "neo")
+def test_username_required_is_retried_with_a_new_token(fake_api, tokens, loadix_client):
     api = fake_api((400, {"code": "username_required"}), (200, {"accessToken": "access"}))
-    assert loadix_client.post("/loadix/login").json()["accessToken"] == "access"
+    response = loadix_client.post("/loadix/login", json={"mnemonic": MNEMONIC, "username": "neo"})
+    assert response.json()["accessToken"] == "access"
     first, second = api.logins_sent()
     assert "username" not in first and second["username"] == "neo"
     assert len(tokens) == 2
 
 
-def test_email_login_and_refusal(monkeypatch, fake_api, tokens, loadix_client):
-    monkeypatch.setenv("LOADIX_EMAIL", "a@example.test")
-    monkeypatch.setenv("LOADIX_PASSWORD", "pw")
-    api = fake_api((401, {"error": "invalid_credentials"}))
-    response = loadix_client.post("/loadix/login")
-    assert response.status_code == 502
-    assert response.json()["code"] == "invalid_credentials"
-    assert api.posts[0][0].endswith("/api/auth/login/email")
+def test_email_login(fake_api, tokens, loadix_client, caplog):
+    api = fake_api()
+    with caplog.at_level(logging.DEBUG):
+        response = loadix_client.post(
+            "/loadix/login", json={"email": "a@example.test", "password": "s3cret-pw"}
+        )
+    assert response.json()["accessToken"] == "access"
+    assert response.json()["refreshCookie"] == "refresh=r1"
+    assert response.json()["method"] == "email"
+    assert api.posts[0][0] == "https://api.loadix.cc/api/auth/login/email"
+    assert api.posts[0][1] == {
+        "email": "a@example.test",
+        "password": "s3cret-pw",
+        "turnstileToken": "tok",
+    }
     # The User-Agent is left to curl_cffi, so that it matches the TLS fingerprint.
     assert api.inits == [{"impersonate": "chrome"}]
     assert set(api.posts[0][2]) == {"Accept", "Content-Type", "Origin", "Referer"}
-    assert api.posts[0][1] == {
-        "email": "a@example.test",
-        "password": "pw",
-        "turnstileToken": "tok",
+    assert "a@example.test" not in caplog.text and "s3cret-pw" not in caplog.text
+
+
+def test_refusal_and_nothing_is_kept(fake_api, tokens, loadix_client):
+    api = fake_api((401, {"error": "invalid_credentials"}))
+    response = loadix_client.post(
+        "/loadix/login", json={"email": "a@example.test", "password": "pw"}
+    )
+    assert response.status_code == 502
+    assert response.json()["code"] == "invalid_credentials"
+    # The next call does not reuse the credentials of the previous one.
+    response = loadix_client.post("/loadix/login", json={})
+    assert response.json()["code"] == "no_credentials"
+    assert len(api.posts) == 1
+
+
+@pytest.mark.parametrize(
+    "request_body",
+    [{}, {"json": {}}, {"json": {"email": "a@example.test"}}, {"json": {"mnemonic": "  "}}],
+    ids=["no body", "empty object", "email without password", "blank mnemonic"],
+)
+def test_no_credentials(tokens, loadix_client, request_body):
+    response = loadix_client.post("/loadix/login", **request_body)
+    assert response.status_code == 400
+    assert response.json()["code"] == "no_credentials"
+    assert "a@example.test" not in response.text
+    assert tokens == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'{"password": ["s3cret-pw"]}',
+        b'"s3cret-pw"',
+        b'["s3cret-pw"]',
+        b"password=s3cret-pw",
+    ],
+    ids=["wrong type", "string", "list", "not JSON"],
+)
+def test_invalid_body_is_not_echoed(tokens, loadix_client, caplog, content):
+    with caplog.at_level(logging.DEBUG):
+        response = loadix_client.post("/loadix/login", content=content)
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid_request"
+    assert "s3cret-pw" not in response.text and "s3cret-pw" not in caplog.text
+    assert tokens == []
+
+
+BAD_URLS = [
+    "file:///etc/passwd",
+    "ftp://x",
+    "data:text/html,x",
+    "https://",
+    "http://[",
+    "loadix.cc",
+]
+
+
+@pytest.mark.parametrize("url", BAD_URLS)
+@pytest.mark.parametrize(
+    ("route", "field"),
+    [("login", "site_url"), ("login", "api_url"), ("turnstile", "site_url")],
+)
+def test_only_web_urls_are_accepted(tokens, loadix_client, monkeypatch, route, field, url):
+    async def unreachable(*args, **kwargs):
+        raise AssertionError("the URL was used")
+
+    monkeypatch.setattr(loadix, "get_turnstile_token", unreachable)
+    body = {"mnemonic": MNEMONIC} if route == "login" else {}
+    response = loadix_client.post(f"/loadix/{route}", json={**body, field: url})
+    assert response.status_code == 400
+    assert response.json() == {
+        "error": "only http and https URLs are accepted",
+        "code": "invalid_request",
     }
+    assert tokens == []
+
+
+def test_http_urls_are_accepted(fake_api, tokens, loadix_client):
+    api = fake_api()
+    response = loadix_client.post(
+        "/loadix/login",
+        json={
+            "email": "a@example.test",
+            "password": "pw",
+            "site_url": "http://site.example",
+            "api_url": "http://api.example/",
+        },
+    )
+    assert response.status_code == 200
+    assert api.posts[0][0] == "http://api.example/api/auth/login/email"
+    assert api.posts[0][2]["Origin"] == "http://site.example"
 
 
 class LoginPage(FakePage):

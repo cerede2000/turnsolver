@@ -15,13 +15,8 @@ from turnsolver.core.registry import AddonContext
 _CHALLENGE = re.compile(r"[0-9a-fA-F]{64}")
 
 
-async def loadix_login(ctx: AddonContext) -> dict:
-    """``{accessToken, refreshCookie, method, user?}``."""
-    config = LoadixConfig.from_env()
-    if config.method is None:
-        raise LoadixLoginError(
-            "not_configured", "set LOADIX_MNEMONIC, or LOADIX_EMAIL and LOADIX_PASSWORD"
-        )
+async def loadix_login(ctx: AddonContext, config: LoadixConfig) -> dict:
+    """``{accessToken, refreshCookie, method, user?}``; ``config`` carries the credentials."""
     try:
         return await _attempt(ctx, config, None)
     except LoadixLoginError as exc:
@@ -34,7 +29,7 @@ async def loadix_login(ctx: AddonContext) -> dict:
 async def _attempt(ctx: AddonContext, config: LoadixConfig, username: str | None) -> dict:
     from curl_cffi import requests as curl_requests  # lazy: heavy native import
 
-    token = await get_turnstile_token(ctx)
+    token = await get_turnstile_token(ctx, config)
     options = curl_options(parse_proxy(None, ctx.settings.proxy_url))
     # No User-Agent: curl_cffi sends the one matching the impersonated TLS profile.
     options["headers"] = {

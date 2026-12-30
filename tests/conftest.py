@@ -17,7 +17,7 @@ from turnsolver.logging import get_logger
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
     for name in list(os.environ):
-        if name.startswith(("TURNSOLVER_", "LOADIX_")) and name != "TURNSOLVER_BROWSER_BIN":
+        if name.startswith("TURNSOLVER_") and name != "TURNSOLVER_BROWSER_BIN":
             monkeypatch.delenv(name)
 
 
