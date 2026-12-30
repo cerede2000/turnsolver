@@ -4,7 +4,8 @@ services:
     ports:
       # The API has no authentication: use "127.0.0.1:8191:8191" for local use only.
       - "8191:8191"
-    shm_size: "1gb" # Chromium
+    # The image runs Chromium non-headless under Xvfb; it needs shared memory.
+    shm_size: "1gb"
     restart: unless-stopped
     healthcheck:
       test:

@@ -249,7 +249,7 @@ Tout se règle par variables d'environnement (aucun fichier `.env` n'est lu par 
 | `TURNSOLVER_LOG_LEVEL` | `INFO` | Niveau des journaux (JSON, une ligne par événement) |
 | `TURNSOLVER_ADDONS_ENABLED` | `*` | `*` (addons intégrés), liste `turnstile,loadix` ou liste JSON ; vide : aucun |
 | `TURNSOLVER_MAX_BROWSERS` | `2` | Navigateurs simultanés au maximum (au moins 1) |
-| `TURNSOLVER_HEADLESS` | `true` | Navigateur sans affichage |
+| `TURNSOLVER_HEADLESS` | `true` | Navigateur sans affichage (`false` dans l'image Docker, sous Xvfb) |
 | `TURNSOLVER_PROXY_URL` | vide | Proxy par défaut, identifiants possibles (`http://user:pass@hote:port`) |
 | `TURNSOLVER_BROWSER_BIN` | vide (détection par nodriver) | Chemin de Chrome/Chromium (`/usr/bin/chromium` dans l'image) |
 | `TURNSOLVER_SESSION_TTL_MINUTES` | `30` | Durée de vie d'une session sans TTL explicite |
@@ -259,6 +259,18 @@ Tout se règle par variables d'environnement (aucun fichier `.env` n'est lu par 
 
 Les extras Python conditionnent les fonctions : `browser` (nodriver), `vision` (OpenCV,
 solveur Turnstile), `loadix` (signature BIP39). L'image Docker les installe tous.
+
+### Image Docker
+
+L'image lance Chromium **non-headless sous Xvfb** (écran virtuel) : Cloudflare Turnstile
+refuse ses jetons à un navigateur headless. Prévoyez assez de mémoire partagée :
+
+```sh
+docker build -t turnsolver .
+docker run --rm -p 127.0.0.1:8191:8191 --shm-size=512m turnsolver
+```
+
+Avec Compose, réglez `shm_size` (voir `docker-compose.yml`).
 
 ## Santé et métriques
 
@@ -376,7 +388,7 @@ circulaire empêche le démarrage.
   en trop attendent un créneau, dans la limite de leur délai.
 - **Navigateur jetable** : hors session, un navigateur est lancé puis détruit à chaque
   usage ; au repos, aucun ne tourne.
-- **Headless** par défaut.
+- **Headless** par défaut en exécution native ; l'image Docker tourne non-headless sous Xvfb.
 - **Nettoyage** : toutes les 30 s, les sessions expirées sont purgées et les processus
   navigateur orphelins de turnsolver sont tués.
 - **Créneau réservé** : les navigateurs épinglés aux sessions sont limités à

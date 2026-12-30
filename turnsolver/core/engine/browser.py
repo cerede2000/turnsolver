@@ -161,7 +161,11 @@ class NodriverPool:
                 browser_executable_path=(
                     str(self.settings.browser_bin) if self.settings.browser_bin else None
                 ),
-                browser_args=[f"--proxy-server={proxy.server}"] if proxy else [],
+                browser_args=[
+                    "--disable-dev-shm-usage",  # /dev/shm is 64 MB in a container
+                    "--disable-gpu",
+                    *([f"--proxy-server={proxy.server}"] if proxy else []),
+                ],
                 sandbox=not (
                     self.settings.no_sandbox or (hasattr(os, "geteuid") and os.geteuid() == 0)
                 ),

@@ -300,3 +300,20 @@ def test_turnstile_route_times_out(monkeypatch, loadix_client):
     assert response.status_code == 502
     assert response.json()["code"] == "turnstile_timeout"
     assert clicked == [8, 24, 40, 56]
+
+
+def test_turnstile_route_gives_up_shortly_after_a_widget_error(monkeypatch, loadix_client, caplog):
+    class ErrorPage(LoginPage):
+        async def eval_js(self, script):
+            if script == "window.__lxTs || null":
+                return {"status": "error", "token": None, "error": "110200"}
+            return True
+
+    page = ErrorPage()
+    fake_browser(monkeypatch, loadix_client, page, [])
+    response = loadix_client.post("/loadix/turnstile")
+    assert response.status_code == 502
+    assert response.json()["code"] == "turnstile_timeout"
+    assert "110200" in response.json()["error"]
+    assert len(page.waits) == 10  # 5 s, not the full 60 s
+    assert "turnstile widget error" in caplog.messages

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 
 from turnsolver.addons.dlprotect.cache import LocalCache
-from turnsolver.addons.turnstile import solve_turnstile_checkbox
+from turnsolver.addons.turnstile import find_turnstile_box, solve_turnstile_checkbox
 from turnsolver.core.engine.base import Page, SolveContext, parse_proxy
 from turnsolver.logging import redact_text
 
@@ -21,6 +21,7 @@ _HOSTNAME = re.compile(r"^(www\.)?dl-protect\.[a-z]+$")
 
 _BODY_JS = "!!document.body"
 _TURNSTILE_JS = "!!document.querySelector('.cf-turnstile')"
+_VIEWPORT_JS = "({w: window.innerWidth, h: window.innerHeight})"
 _BUTTON_JS = (
     "(() => { const b = document.getElementById('subButton');"
     " return {exists: !!b, disabled: b ? b.disabled : true}; })()"
@@ -31,10 +32,13 @@ _DEST_JS = "document.querySelector('main.content-centered div.dest-box a.dest-ur
 _POLL_SECONDS = 0.5
 _GOTO_SECONDS = 30.0
 _BODY_SECONDS = 30.0
-_TURNSTILE_SECONDS = 15
-_BUTTON_SECONDS = 30.0
+_STILL_POLLS = 16  # click anyway if the widget still moves 8 s after showing up
+_STILL_DIFF = 0.1  # mean grey-level difference; a spinner is above, a still box is 0
+_CLICK_SPACING_POLLS = 16  # 8 s
+_MAX_CLICKS = 4
+_BUTTON_SECONDS = 60.0  # dl-protect's own timer/challenge can run ~30s+ in a container
 _DEST_SECONDS = 15.0
-_TOTAL_SECONDS = 150.0  # a hung browser must not hold its pool slot forever
+_TOTAL_SECONDS = 180.0  # a hung browser must not hold its pool slot forever
 
 
 def is_dlprotect_link(url: str) -> bool:
@@ -82,8 +86,10 @@ class DlprotectResolver:
                 raise ResolveError("timeout waiting for the page")
             await _pause(page)
             if await page.eval_js(_TURNSTILE_JS):
-                await _solve_widget(page, ctx)
-            if not await _poll(page, _BUTTON_JS, _enabled, _BUTTON_SECONDS):
+                enabled = await _solve_widget(page, ctx)
+            else:
+                enabled = await _poll(page, _BUTTON_JS, _enabled, _BUTTON_SECONDS)
+            if not enabled:
                 raise ResolveError("timeout waiting for #subButton to be enabled")
             await _pause(page)
             with contextlib.suppress(Exception):  # the click may replace the document
@@ -94,13 +100,57 @@ class DlprotectResolver:
             return destination
 
 
-async def _solve_widget(page: Page, ctx: SolveContext) -> None:
-    # The widget may take a while to show up. Not clicking it is not fatal here:
-    # it can pass on its own, and #subButton is what tells.
-    for _ in range(_TURNSTILE_SECONDS):
-        if await solve_turnstile_checkbox(page, logger=ctx.logger):
-            return
-        await page.wait(1.0)
+async def _solve_widget(page: Page, ctx: SolveContext) -> bool:
+    """Click the widget until ``#subButton`` is enabled; False if it never is.
+
+    A box is painted while Cloudflare is still "Verifying..." and a click there is
+    lost: the first click waits for its spinner to stop (two identical captures),
+    and more follow. A click sent does not mean solved, only the button tells. The
+    widget may also pass on its own.
+    """
+    clicks = 0
+    next_click: int | None = None
+    shown: int | None = None  # the poll where the widget was first painted
+    previous = None
+    for poll in range(int(_BUTTON_SECONDS / _POLL_SECONDS)):
+        if next_click is None:
+            image = await _widget_image(page)
+            if image is not None:
+                shown = poll if shown is None else shown
+                if _is_still(previous, image) or poll - shown >= _STILL_POLLS:
+                    next_click = poll
+            previous = image
+        if next_click is not None and poll >= next_click and clicks < _MAX_CLICKS:
+            if await solve_turnstile_checkbox(page, logger=ctx.logger, attempts=1):
+                clicks += 1
+                next_click = poll + _CLICK_SPACING_POLLS
+            else:  # not painted any more, or the click failed
+                next_click = poll + 2
+        if await _poll(page, _BUTTON_JS, _enabled, _POLL_SECONDS):  # one look, then a wait
+            return True
+    return False
+
+
+async def _widget_image(page: Page) -> Any:
+    """The widget's grey pixels on a screenshot, or None when it is not painted."""
+    viewport = await page.eval_js(_VIEWPORT_JS)
+    png = await page.screenshot()
+    box = find_turnstile_box(png, viewport["w"], viewport["h"])
+    if box is None:
+        return None
+    import cv2  # lazy: the 'vision' extra
+    import numpy as np
+
+    x, y, w, h = box[:4]
+    return cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)[y : y + h, x : x + w]
+
+
+def _is_still(previous: Any, image: Any) -> bool:
+    if previous is None or previous.shape != image.shape:
+        return False
+    import cv2
+
+    return cv2.absdiff(previous, image).mean() < _STILL_DIFF
 
 
 async def _poll(page: Page, script: str, done: Callable[[Any], bool], seconds: float) -> Any:

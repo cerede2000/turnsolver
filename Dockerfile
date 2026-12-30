@@ -2,7 +2,7 @@ FROM python:3.12-slim-bookworm
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates chromium fonts-liberation tini \
+        ca-certificates chromium fonts-liberation tini xvfb xauth \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:0.14 /uv /usr/local/bin/uv
@@ -28,7 +28,7 @@ USER turnsolver
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     TURNSOLVER_HOST=0.0.0.0 \
-    TURNSOLVER_HEADLESS=true \
+    TURNSOLVER_HEADLESS=false \
     TURNSOLVER_NO_SANDBOX=true \
     TURNSOLVER_BROWSER_BIN=/usr/bin/chromium
 
@@ -38,4 +38,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 
 # tini reaps the processes Chromium leaves behind.
 ENTRYPOINT ["tini", "--"]
-CMD ["python", "-m", "turnsolver"]
+CMD ["xvfb-run", "-a", "--server-args=-screen 0 1280x1024x24", "python", "-m", "turnsolver"]

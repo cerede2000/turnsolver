@@ -1,10 +1,12 @@
 import contextlib
+import importlib.util
 import json
 
 import pytest
 from fastapi.testclient import TestClient
 
-from turnsolver.addons.dlprotect import is_dlprotect_link
+from tests.helpers import make_png
+from turnsolver.addons.dlprotect import is_dlprotect_link, resolver
 from turnsolver.addons.dlprotect.cache import cache_key
 from turnsolver.app import build_app
 from turnsolver.config import Settings
@@ -12,6 +14,9 @@ from turnsolver.core.engine.fake import FakeBrowser, FakePage
 
 LINK = "https://dl-protect.link/abc123?fn=x"
 FINAL = "https://host.example/file.zip"
+needs_vision = pytest.mark.skipif(
+    importlib.util.find_spec("cv2") is None, reason="needs the 'vision' extra"
+)
 
 
 class DlPage(FakePage):
@@ -140,3 +145,54 @@ def test_no_cache_by_default():
     client.post("/resolve", json={"url": LINK})
     assert app.state.pool.acquired == 2
     assert client.get("/resolve/cache/stats").json() == {"enabled": False, "entries": 0}
+
+
+class SpinnerPage(FakePage):
+    """A widget whose spinner moves for ``spins`` captures, then stays still.
+
+    ``#subButton`` gets enabled by the click number ``clicks_needed``.
+    """
+
+    def __init__(self, *, spins, clicks_needed=1):
+        super().__init__()
+        self.spins = spins
+        self.clicks_needed = clicks_needed
+        self.captures = 0
+        self.clicked_at = []  # seconds waited before each click
+
+    async def screenshot(self):
+        import cv2
+        import numpy as np
+
+        self.captures += 1
+        png = make_png((490, 368, 300, 65))
+        img = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+        frame = self.captures if self.captures < self.spins else self.spins
+        x = 505 + 6 * (frame % 8)  # the dot stays inside the box
+        img[390:402, x : x + 6] = 100
+        return cv2.imencode(".png", img)[1].tobytes()
+
+    async def eval_js(self, script):
+        if "innerWidth" in script:
+            return {"w": 1280, "h": 800}
+        enabled = self.clicks_needed is not None and len(self.clicks) >= self.clicks_needed
+        return {"exists": True, "disabled": not enabled}
+
+    async def click(self, x, y):
+        self.clicked_at.append(sum(self.waits))
+        await super().click(x, y)
+
+
+@needs_vision
+@pytest.mark.parametrize(("spins", "first_click"), [(1, 0.5), (5, 2.5)])
+async def test_clicks_as_soon_as_the_spinner_stops(make_ctx, spins, first_click):
+    page = SpinnerPage(spins=spins)
+    assert await resolver._solve_widget(page, make_ctx())
+    assert page.clicked_at == [first_click]
+
+
+@needs_vision
+async def test_a_widget_that_never_stops_is_clicked_anyway_and_again(make_ctx):
+    page = SpinnerPage(spins=10**6, clicks_needed=None)
+    assert not await resolver._solve_widget(page, make_ctx())
+    assert page.clicked_at == [8.0, 16.0, 24.0, 32.0]

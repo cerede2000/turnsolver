@@ -28,6 +28,7 @@ _GOTO_SECONDS = 30.0
 _POLL_SECONDS = 0.5
 _BODY_POLLS = 60  # 30 s
 _TOKEN_POLLS = 120  # 60 s
+_ERROR_POLLS = 10  # 5 s of grace: a widget error may be transient
 _FIRST_CLICK_POLLS = 8  # 4 s after the widget is rendered
 _CLICK_SPACING_POLLS = 16  # 8 s
 _MAX_CLICKS = 4
@@ -154,11 +155,22 @@ async def _wait_token(ctx: AddonContext, page: Page) -> str:
     clicks = 0
     next_click: int | None = None
     status = "loading"
+    error: str | None = None
+    give_up: int | None = None
     for poll in range(_TOKEN_POLLS):
         state = await _evaluate(page, _STATE_JS) or {}
         if token := state.get("token"):
             return token
         status = state.get("status") or status
+        if (reported := state.get("error")) and reported != error:
+            error = reported
+            ctx.logger.warning("turnstile widget error", extra={"widget_error": error})
+        if status != "error":
+            give_up = None
+        elif give_up is None:
+            give_up = poll + _ERROR_POLLS
+        elif poll >= give_up:
+            break
         if status == "rendered":
             if next_click is None:
                 next_click = poll + _FIRST_CLICK_POLLS
@@ -169,7 +181,8 @@ async def _wait_token(ctx: AddonContext, page: Page) -> str:
                 else:  # not painted yet
                     next_click = poll + 2
         await page.wait(_POLL_SECONDS)
-    raise LoadixLoginError("turnstile_timeout", f"no Turnstile token (widget status: {status})")
+    detail = f"widget status: {status}" + (f", error: {error}" if error else "")
+    raise LoadixLoginError("turnstile_timeout", f"no Turnstile token ({detail})")
 
 
 async def _evaluate(page: Page, script: str) -> Any:
