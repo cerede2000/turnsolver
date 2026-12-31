@@ -239,7 +239,11 @@ async def _replay_clearance(state: State, req: V1Request, ctx: SolveContext) -> 
         ctx.solvers,
         _ClearanceReplay(
             user_agent=entry.user_agent,
-            cookies=[entry.cookie],
+            # Keep the session's cookies (auth, etc.); the cached cf_clearance wins on
+            # its own key, so a re-challenged session is not sent back logged out.
+            cookies=merge_cookies(
+                req.url or "", ctx.session.cookies if ctx.session else None, [entry.cookie]
+            ),
             proxy=ctx.session.proxy if ctx.session else req.proxy,
         ),
     )

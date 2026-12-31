@@ -175,7 +175,12 @@ async def _wait_token(ctx: AddonContext, page: Page) -> str:
             if next_click is None:
                 next_click = poll + _FIRST_CLICK_POLLS
             elif poll >= next_click and clicks < _MAX_CLICKS:
-                if await solve_turnstile_checkbox(page, logger=ctx.logger, attempts=1):
+                if await solve_turnstile_checkbox(
+                    page,
+                    logger=ctx.logger,
+                    attempts=1,
+                    dom_click=ctx.settings.turnstile_dom_click,
+                ):
                     clicks += 1
                     next_click = poll + _CLICK_SPACING_POLLS
                 else:  # not painted yet

@@ -14,6 +14,7 @@ from turnsolver.core.clearance_cache import ClearanceCache
 from turnsolver.core.dto import Solution, V1Request
 from turnsolver.core.engine.base import SolveContext
 from turnsolver.core.hooks import HookBus
+from turnsolver.core.sessions import Session
 from turnsolver.logging import get_logger
 
 BROWSER_UA = "Mozilla/5.0 (Browser) Chrome/131.0.0.0"
@@ -42,10 +43,13 @@ class FakeFast:
     def __init__(self, replay_ua=None):
         self.replay_ua = replay_ua
         self.user_agents: list[str | None] = []
+        self.cookie_names: list[list[str]] = []
 
     async def fetch(self, req, ctx):
         ua = getattr(ctx.session, "user_agent", None) if ctx.session else None
+        cookies = getattr(ctx.session, "cookies", None) if ctx.session else None
         self.user_agents.append(ua)
+        self.cookie_names.append([c["name"] for c in cookies or []])
         if self.replay_ua is not None and ua == self.replay_ua:
             return REPLAYED
         return None
@@ -110,3 +114,23 @@ async def test_post_never_reads_or_writes_the_cache():
     await cache.put("example.test", "", CF_COOKIE, BROWSER_UA)
     _, path = await _run(state, post, None)
     assert path == "browser" and engine.calls == 2  # the entry is ignored for POST
+
+
+async def test_replay_keeps_session_cookies_alongside_cf_clearance():
+    cache = ClearanceCache(Settings())
+    await cache.put("example.test", "", CF_COOKIE, BROWSER_UA)
+    fast, engine = FakeFast(replay_ua=BROWSER_UA), FakeEngine()
+    state = make_state(fast, engine, cache)
+    # A session with an auth cookie but no pinned UA yet: the plain fast path misses,
+    # the replay must carry the auth cookie *and* the cached cf_clearance.
+    session = Session(
+        id="s",
+        created_at=0.0,
+        cookies=[{"name": "auth", "value": "tok", "domain": "example.test", "path": "/"}],
+        user_agent=None,
+    )
+
+    _, path = await _run(state, get_req(), session)
+    assert path == "cache" and engine.calls == 0
+    replay_cookies = fast.cookie_names[-1]  # the second (replay) fast call
+    assert "auth" in replay_cookies and "cf_clearance" in replay_cookies
