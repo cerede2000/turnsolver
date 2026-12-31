@@ -157,6 +157,24 @@ async def test_sandbox_setting(monkeypatch, no_sandbox, euid, sandbox):
     assert started["sandbox"] is sandbox
 
 
+@pytest.mark.parametrize(
+    ("value", "extra"),
+    [("", []), ("--single-process --foo=bar", ["--single-process", "--foo=bar"])],
+)
+async def test_browser_args_setting(monkeypatch, value, extra):
+    started = {}
+
+    async def start(**kwargs):
+        started.update(kwargs)
+        raise FileNotFoundError
+
+    monkeypatch.setitem(sys.modules, "nodriver", SimpleNamespace(start=start))
+    monkeypatch.setenv("TURNSOLVER_BROWSER_ARGS", value)
+    with pytest.raises(EngineError, match="no Chrome"):
+        await NodriverPool(Settings()).checkout()
+    assert started["browser_args"] == ["--disable-dev-shm-usage", "--disable-gpu", *extra]
+
+
 async def test_missing_nodriver_is_a_clear_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "nodriver", None)
     with pytest.raises(EngineError, match="nodriver is not installed"):

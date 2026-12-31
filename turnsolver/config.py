@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # May embed credentials, hence excluded from repr.
     proxy_url: str | None = Field(None, repr=False)
     browser_bin: Path | None = None
+    # Flags Chromium supplémentaires passés à nodriver, séparés par des espaces ;
+    # ex. --single-process. Avancé/expérimental.
+    browser_args: str = ""
     # Idle browsers launched ahead of the requests, at most max_browsers - 1.
     # 0: no warm-up at all, every browser is launched on demand.
     warm_browsers: int = Field(1, ge=0)

@@ -24,6 +24,7 @@ services:
       # Uncomment what you need (see docs/USAGE.md).
       # TURNSOLVER_MAX_BROWSERS: "2"
       # TURNSOLVER_WARM_BROWSERS: "1"  # idle browsers started ahead; 0: no warm-up at all
+      # TURNSOLVER_BROWSER_ARGS: "--single-process"   # expérimental, voir docs
       # TURNSOLVER_DLPROTECT_CACHE_TTL_HOURS: "24"
       # TURNSOLVER_DLPROTECT_CACHE_MAX_ENTRIES: "0"  # 0: unlimited
       # # Shared cache server: the resolved links are sent to it.

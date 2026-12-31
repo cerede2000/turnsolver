@@ -15,6 +15,7 @@ import contextlib
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -314,6 +315,7 @@ class NodriverPool:
                     "--disable-dev-shm-usage",  # /dev/shm is 64 MB in a container
                     "--disable-gpu",
                     *([f"--proxy-server={proxy.server}"] if proxy else []),
+                    *shlex.split(self.settings.browser_args),  # TURNSOLVER_BROWSER_ARGS
                 ],
                 sandbox=not (
                     self.settings.no_sandbox or (hasattr(os, "geteuid") and os.geteuid() == 0)

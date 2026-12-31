@@ -232,6 +232,7 @@ Pas de route HTTP : c'est le **solveur** (détection visuelle + clic) utilisé e
 | `TURNSOLVER_NO_SANDBOX` | `false` | **`true`** | `--no-sandbox` (conteneur) |
 | `TURNSOLVER_PROXY_URL` | — | | Proxy par défaut (`http://[user:pass@]hôte:port`) |
 | `TURNSOLVER_BROWSER_BIN` | — | `/usr/bin/chromium` | Binaire du navigateur |
+| `TURNSOLVER_BROWSER_ARGS` | vide | | Flags Chromium supplémentaires, séparés par des espaces ; avancé ; ex. `--single-process` réduit d'environ 2x le nombre de process et la RAM mais EXPÉRIMENTAL : valider la résolution Turnstile avant de l'activer en production |
 | `TURNSOLVER_WARM_BROWSERS` | `1` | | Navigateurs préchauffés, au plus `MAX_BROWSERS - 1` (`0` : préchauffage désactivé) |
 | `TURNSOLVER_WARM_IDLE_SECONDS` | `300` | | Ferme les navigateurs préchauffés après ce délai sans activité navigateur, pour libérer la RAM (vérifié toutes les 30 s) ; la requête suivante attend alors un lancement. `0` : jamais, ils restent en permanence |
 | `TURNSOLVER_DLPROTECT_CACHE_ENABLED` | `true` | | Cache local des liens résolus |
