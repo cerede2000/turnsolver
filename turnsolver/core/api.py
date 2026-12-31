@@ -179,7 +179,8 @@ async def _run(state: State, req: V1Request, session) -> tuple[Solution, str]:
         # The plain fast path hit a challenge. Before paying for a browser, try a
         # cached cf_clearance earned earlier for this host; if it is gone or stale the
         # browser solves, and its clearance is stored for next time (GET only).
-        cached = await _replay_clearance(state, req, ctx)
+        # forceBrowser asks for the browser itself: no replay, but the store still runs.
+        cached = None if req.forceBrowser else await _replay_clearance(state, req, ctx)
         if cached is not None:
             solution, path = cached, "cache"
         else:
