@@ -7,7 +7,7 @@ import pytest
 
 from turnsolver.config import Settings
 from turnsolver.core.dto import V1Request
-from turnsolver.core.engine.base import EngineError
+from turnsolver.core.engine.base import EngineError, Proxy
 from turnsolver.core.engine.browser import NodriverPool, reap_orphans
 from turnsolver.core.engine.fake import FakeBrowser, FakePage
 from turnsolver.core.sessions import SessionStore
@@ -180,3 +180,224 @@ def test_reaper_only_kills_orphans():
         alive=lambda pid: pid == 222,
     )
     assert killed == [2, 3] and count == 2
+
+
+class Launcher:
+    """Counts the browsers alive (launching included); ``gate`` holds launches back."""
+
+    def __init__(self):
+        self.browsers = []
+        self.proxies = []
+        self.launching = 0
+        self.peak = 0
+        self.gate = asyncio.Event()
+        self.gate.set()
+
+    @property
+    def alive(self):
+        return self.launching + sum(not b.closed for b in self.browsers)
+
+    async def __call__(self, proxy):
+        self.launching += 1
+        self.peak = max(self.peak, self.alive)
+        try:
+            await asyncio.sleep(0.001)
+            await self.gate.wait()
+        finally:
+            self.launching -= 1
+        self.proxies.append(proxy)
+        self.browsers.append(FakeBrowser())
+        return self.browsers[-1]
+
+
+def warm_pool(max_browsers=2, warm=1):
+    launcher = Launcher()
+    settings = Settings(max_browsers=max_browsers, warm_browsers=warm)
+    return NodriverPool(settings, launcher=launcher), launcher
+
+
+async def settle():
+    await asyncio.sleep(0.02)
+
+
+async def free_slots(pool):
+    """The slots left once every browser is gone: all of them, unless one leaked."""
+    await pool.close()
+    assert pool.in_use == 0 and pool.ready == 0
+    return pool._slots._value
+
+
+async def test_warm_browsers_stay_within_the_maximum():
+    pool, launcher = warm_pool()
+    pool.warm_up()
+
+    async def use():
+        async with pool.acquire():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(asyncio.gather(*(use() for _ in range(6))), 1)
+    assert launcher.peak == 2
+    assert await free_slots(pool) == 2
+    assert all(b.closed for b in launcher.browsers)
+
+
+async def test_a_warm_browser_is_handed_over_and_replaced():
+    pool, launcher = warm_pool()
+    pool.warm_up()
+    await settle()
+    assert pool.ready == 1 and pool.in_use == 0
+    warm = launcher.browsers[0]
+    assert await pool.checkout() is warm
+    await settle()
+    assert pool.ready == 1 and pool.in_use == 1 and len(launcher.browsers) == 2
+    await pool.release(warm)
+    assert await free_slots(pool) == 2
+
+
+async def test_warm_cycles_leak_no_slot():
+    pool, launcher = warm_pool(max_browsers=3, warm=2)
+    for _ in range(10):
+        async with pool.acquire():
+            pass
+    await settle()
+    assert pool.in_use == 0 and pool.ready <= 2
+    assert launcher.peak <= 3
+    assert await free_slots(pool) == 3
+
+
+@pytest.mark.parametrize(("max_browsers", "warm", "expected"), [(1, 1, 0), (2, 5, 1), (3, 0, 0)])
+async def test_warm_browsers_leave_a_slot(max_browsers, warm, expected):
+    pool, launcher = warm_pool(max_browsers, warm)
+    pool.warm_up()
+    await pool.refill_warm()
+    await settle()
+    assert pool.ready == expected and len(launcher.browsers) == expected
+    await pool.close()
+
+
+async def test_a_warm_browser_makes_room_for_another_proxy():
+    pool, launcher = warm_pool(max_browsers=3, warm=2)
+    await pool.refill_warm()
+    held = await pool.checkout()
+    await settle()
+    assert pool.ready == 2
+    proxy = Proxy("http://other.example:8080")
+    browser = await asyncio.wait_for(pool.checkout(proxy), 1)
+    assert launcher.proxies[-1] == proxy and pool.ready == 1 and pool.in_use == 2
+    assert launcher.peak == 3 and sum(b.closed for b in launcher.browsers) == 1
+    await pool.release(browser)
+    await pool.release(held)
+    assert await free_slots(pool) == 3
+
+
+async def test_cancelled_eviction_frees_the_slot():
+    class SlowClose(FakeBrowser):
+        async def close(self):
+            await asyncio.sleep(0.02)
+            await super().close()
+
+    async def launcher(proxy):
+        return SlowClose()
+
+    pool = NodriverPool(Settings(max_browsers=2, warm_browsers=1), launcher=launcher)
+    await pool.refill_warm()
+    proxy = Proxy("http://other.example:8080")
+    held = await pool.checkout(proxy)  # the second and last slot
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(pool.checkout(proxy), 0.005)  # while evicting
+    await asyncio.sleep(0.05)
+    assert pool.ready == 0 and pool.in_use == 1 and not held.closed
+    await pool.release(held)
+    assert await free_slots(pool) == 2
+
+
+@pytest.mark.parametrize("proxy", [None, Proxy("http://other.example:8080")])
+async def test_a_request_is_not_starved_by_a_launching_warm_browser(proxy):
+    pool, launcher = warm_pool()
+    held = await pool.checkout()
+    launcher.gate.clear()
+    await settle()  # the refill holds the last slot, its browser still launching
+    assert launcher.launching == 1
+    waiting = asyncio.create_task(pool.checkout(proxy))
+    await settle()
+    launcher.gate.set()
+    browser = await asyncio.wait_for(waiting, 1)  # ``held`` is never released
+    assert launcher.proxies[-1] == proxy and launcher.peak == 2
+    await pool.release(browser)
+    await pool.release(held)
+    assert await free_slots(pool) == 2
+
+
+async def test_refill_gives_up_when_every_slot_is_taken():
+    pool, launcher = warm_pool()
+    for _ in range(2):
+        await pool.checkout()
+    await asyncio.wait_for(pool.refill_warm(), 1)
+    assert pool.ready == 0 and pool.in_use == 2
+    assert await free_slots(pool) == 2
+
+
+async def test_release_refills_without_waiting_for_maintenance():
+    pool, launcher = warm_pool()
+    held = [await pool.checkout(), await pool.checkout()]
+    await settle()
+    assert pool.ready == 0  # saturated: no slot for a warm browser
+    await pool.release(held[0])
+    await settle()
+    assert pool.ready == 1 and pool.in_use == 1 and launcher.peak == 2
+    await pool.release(held[1])
+    assert await free_slots(pool) == 2
+
+
+async def test_an_unexpected_refill_error_is_logged(caplog):
+    pool, _ = warm_pool()
+
+    async def broken(proxy):
+        raise RuntimeError("unexpected")
+
+    pool._try_checkout = broken
+    pool.warm_up()
+    await settle()
+    assert pool._refill_task.done() and pool._refill_task.exception() is None
+    assert "browser warm-up failed" in caplog.text
+    assert not pool._launches
+    await pool.close()
+
+
+async def test_a_failed_warm_launch_frees_its_slot():
+    async def failing(proxy):
+        raise EngineError("boom")
+
+    pool = NodriverPool(Settings(max_browsers=2, warm_browsers=1), launcher=failing)
+    for _ in range(3):
+        await asyncio.wait_for(pool.refill_warm(), 1)
+    assert await free_slots(pool) == 2
+
+
+async def test_close_destroys_warm_browsers_and_stops_refilling():
+    pool, launcher = warm_pool(max_browsers=3, warm=2)
+    pool.warm_up()
+    await settle()
+    assert pool.ready == 2
+    assert await free_slots(pool) == 3
+    assert all(b.closed for b in launcher.browsers)
+    pool.warm_up()
+    await pool.refill_warm()
+    assert len(launcher.browsers) == 2
+
+
+async def test_close_cancels_a_warm_launch():
+    pool, launcher = warm_pool()
+    launcher.gate.clear()
+    pool.warm_up()
+    await settle()
+    assert launcher.launching == 1
+    assert await asyncio.wait_for(free_slots(pool), 1) == 2
+    assert launcher.launching == 0 and not launcher.browsers
+
+
+async def test_an_invalid_default_proxy_only_disables_warm_up():
+    pool = NodriverPool(Settings(proxy_url="ftp://nope", warm_browsers=1))
+    pool.warm_up()
+    await pool.refill_warm()
+    assert pool.ready == 0

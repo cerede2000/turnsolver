@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
-from turnsolver.addons.dlprotect.cache import LocalCache
+from turnsolver.addons.dlprotect.cache import CacheStack
 from turnsolver.addons.turnstile import find_turnstile_box, solve_turnstile_checkbox
 from turnsolver.core.engine.base import Page, SolveContext, parse_proxy
 from turnsolver.logging import redact_text
@@ -53,18 +53,33 @@ class ResolveError(RuntimeError):
 class DlprotectResolver:
     name = "dlprotect"
 
-    def __init__(self, app: FastAPI, cache: LocalCache | None = None) -> None:
+    def __init__(self, app: FastAPI, cache: CacheStack | None = None) -> None:
         self.app = app
         self.cache = cache
+
+    async def purge(self) -> int:
+        """Periodic maintenance: delete the cache entries past their TTL or cap."""
+        return await self.cache.purge() if self.cache is not None else 0
+
+    async def close(self) -> None:
+        """Shutdown: settle the cache writes still in flight."""
+        if self.cache is not None:
+            await self.cache.close()
 
     async def resolve(self, params: dict, ctx: SolveContext) -> dict:
         """``{resolved_url, cached}``, plus ``error`` when the link is returned as is."""
         url = params.get("url") or ""
         if not is_dlprotect_link(url):
             return _failure(url, "not a dl-protect link")
-        cache = None if params.get("disable_cache") else self.cache
-        if cache and (hit := cache.get(url)):
-            return {"resolved_url": hit, "cached": True, "cache_source": "local"}
+        use_cache = not params.get("disable_cache")
+        use = {
+            "use_local": use_cache,
+            "use_remote": use_cache and not params.get("disable_remote_cache"),
+        }
+        if self.cache is not None:
+            hit, source = await self.cache.get(url, **use)
+            if hit:
+                return {"resolved_url": hit, "cached": True, "cache_source": source}
         try:
             resolved = await asyncio.wait_for(self._browse(url, ctx), _TOTAL_SECONDS)
         except TimeoutError:
@@ -74,8 +89,8 @@ class DlprotectResolver:
         except Exception as exc:
             ctx.logger.warning("dlprotect resolution failed", extra={"error": type(exc).__name__})
             return _failure(url, f"{type(exc).__name__}: {redact_text(str(exc))[:300]}")
-        if cache:
-            cache.put(url, resolved)
+        if self.cache is not None:
+            await self.cache.put(url, resolved, **use)
         return {"resolved_url": resolved, "cached": False}
 
     async def _browse(self, url: str, ctx: SolveContext) -> str:

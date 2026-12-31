@@ -194,6 +194,31 @@ def test_metrics(client):
     text = client.get("/metrics").text
     assert 'turnsolver_requests_total{cmd="request.get",path="fast",status="ok"} 1.0' in text
     assert "turnsolver_browsers_in_use 0.0" in text
+    assert "turnsolver_browsers_ready 0.0" in text
+
+
+async def test_lifespan_warms_up_a_browser_and_purges_the_cache(monkeypatch):
+    async def launcher(proxy):
+        return FakeBrowser()
+
+    async def reap():
+        return 0
+
+    purged = []
+
+    async def purge():
+        purged.append(True)
+        return 0
+
+    monkeypatch.setattr(app_module, "_MAINTENANCE_SECONDS", 0.01)
+    app = build_app(Settings(warm_browsers=1))
+    pool = app.state.pool
+    pool._launcher, pool.reap = launcher, reap
+    app.state.resolvers["dlprotect"].purge = purge
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.05)
+        assert pool.ready == 1 and pool.in_use == 0 and purged
+    assert pool.ready == 0
 
 
 def test_addon_routes(client):

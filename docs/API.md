@@ -7,8 +7,9 @@ Service unifié de contournement de protections web : **compatible FlareSolverr*
 - **Aucune authentification** : n'exposez l'API que sur un réseau de confiance (un
   avertissement est journalisé si l'écoute dépasse `127.0.0.1`).
 - Base URL par défaut : `http://<hôte>:8191` (dans l'image Docker : `0.0.0.0:8191`).
-- Le navigateur n'est lancé **que si nécessaire** : un *fast-path* HTTP (curl_cffi) tente
-  d'abord la requête ; en cas de challenge, on bascule sur un navigateur réel (nodriver).
+- Un *fast-path* HTTP (curl_cffi) tente d'abord la requête ; en cas de challenge, on bascule
+  sur un navigateur réel (nodriver). Pour éviter l'attente du lancement, un navigateur neuf est
+  préchauffé d'avance (`TURNSOLVER_WARM_BROWSERS`, `0` pour ne lancer qu'à la demande).
 
 > **Déploiement** : l'image tourne en navigateur **non-headless sous Xvfb** (Cloudflare
 > Turnstile refuse un navigateur headless). Lancez-la avec `--shm-size=512m` minimum
@@ -92,7 +93,9 @@ curl -s -X POST http://HOTE:8191/v1 -H 'Content-Type: application/json' -d '{"cm
 
 ### `GET /metrics`
 Format Prometheus : `turnsolver_requests` (counter, labels `cmd`/`status`/`path`),
-`turnsolver_request_duration_seconds` (histogram), `turnsolver_browsers_in_use` (gauge).
+`turnsolver_request_duration_seconds` (histogram), `turnsolver_browsers_in_use` (gauge :
+navigateurs en service ou épinglés à une session), `turnsolver_browsers_ready` (gauge :
+navigateurs préchauffés en attente).
 
 ---
 
@@ -104,7 +107,8 @@ Suit un lien **dl-protect** dans un navigateur et renvoie la destination finale.
 | Champ | Type | Déf. | Description |
 |---|---|---|---|
 | `url` | string | — | Lien `dl-protect.*` (http/https) |
-| `disable_cache` | bool | `false` | Ignorer le cache local pour cet appel |
+| `disable_cache` | bool | `false` | Ne lire ni écrire **aucun** cache (local et externe) pour cet appel |
+| `disable_remote_cache` | bool | `false` | Ne pas lire ni écrire le seul cache **externe** pour cet appel |
 
 Réponse (toujours **HTTP 200**, même en échec — lire le champ `error`) :
 
@@ -115,6 +119,9 @@ Réponse (toujours **HTTP 200**, même en échec — lire le champ `error`) :
 {"resolved_url": "<url d'entrée>", "cached": false, "error": "timeout waiting for #subButton to be enabled"}
 ```
 
+Depuis un cache : `{"resolved_url": "...", "cached": true, "cache_source": "local"}`
+(`"remote"` pour le serveur externe).
+
 - Succès : `resolved_url` = destination réelle (hors `dl-protect`), `error` absent.
 - Échec : `resolved_url` = l'URL d'entrée **et** un champ `error`.
 
@@ -122,6 +129,25 @@ Réponse (toujours **HTTP 200**, même en échec — lire le champ `error`) :
 curl -s -X POST http://HOTE:8191/resolve -H 'Content-Type: application/json' \
   -d '{"url":"https://dl-protect.link/XXXX?fn=...&rl=a2"}'
 ```
+
+### `GET /resolve/cache/stats`
+`{"enabled": true, "entries": 12, "remote_enabled": false}` (`enabled` et `entries` portent sur
+le cache local).
+
+### Cache des liens résolus
+
+- **Local** (actif par défaut) : un fichier JSON par lien. La clé est
+  `schéma://hôte/chemin` **plus le paramètre `rl`** ; `fn` et le reste de la requête sont ignorés.
+  Une entrée expire après le TTL (24 h par défaut) ; les entrées périmées, puis les plus
+  anciennes au-delà du plafond, sont supprimées toutes les 30 s. Si le dossier n'est pas
+  inscriptible au démarrage, un avertissement est journalisé et le cache local est désactivé.
+- **Externe** (désactivé par défaut) : consulté après un échec local, une réponse trouvée est
+  recopiée en local. Il **transmet les liens résolus à un tiers**. Une réponse qui n'est pas une
+  URL `http(s)` de 2048 caractères au plus est ignorée ; une panne ou un délai dépassé
+  n'échoue jamais `/resolve`. Seule la lecture peut le ralentir (d'un délai au plus, 5 s par
+  défaut) : l'écriture se fait en arrière-plan.
+- Le protocole externe (base64 standard) reste **à vérifier contre le vrai serveur** avant un
+  usage en production.
 
 ---
 
@@ -203,6 +229,14 @@ Pas de route HTTP : c'est le **solveur** (détection visuelle + clic) utilisé e
 | `TURNSOLVER_NO_SANDBOX` | `false` | **`true`** | `--no-sandbox` (conteneur) |
 | `TURNSOLVER_PROXY_URL` | — | | Proxy par défaut (`http://[user:pass@]hôte:port`) |
 | `TURNSOLVER_BROWSER_BIN` | — | `/usr/bin/chromium` | Binaire du navigateur |
+| `TURNSOLVER_WARM_BROWSERS` | `1` | | Navigateurs préchauffés, au plus `MAX_BROWSERS - 1` (`0` : aucun) |
+| `TURNSOLVER_DLPROTECT_CACHE_ENABLED` | `true` | | Cache local des liens résolus |
+| `TURNSOLVER_DLPROTECT_CACHE_DIR` | `/data/dlprotect-cache` | | Dossier du cache (vide : désactivé) |
+| `TURNSOLVER_DLPROTECT_CACHE_TTL_HOURS` | `24` | | Durée de vie d'une entrée (`0` : illimitée) |
+| `TURNSOLVER_DLPROTECT_CACHE_MAX_ENTRIES` | `0` | | Nombre maximal d'entrées (`0` : illimité) |
+| `TURNSOLVER_DLPROTECT_REMOTE_CACHE_ENABLED` | `false` | | Cache externe (opt-in) |
+| `TURNSOLVER_DLPROTECT_REMOTE_CACHE_URL` | — | | URL du serveur (préférer `https`) |
+| `TURNSOLVER_DLPROTECT_REMOTE_CACHE_TIMEOUT_S` | `5` | | Délai d'un appel au serveur externe |
 
 ---
 

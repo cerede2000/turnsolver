@@ -20,9 +20,15 @@ services:
     # Uncomment what you need (see docs/USAGE.md).
     # environment:
     #   TURNSOLVER_MAX_BROWSERS: "2"
-    #   TURNSOLVER_DLPROTECT_CACHE_DIR: /data/dlprotect-cache
-    # volumes:
-    #   - dlprotect-cache:/data/dlprotect-cache
+    #   TURNSOLVER_WARM_BROWSERS: "1"  # idle browsers started ahead; 0: none
+    #   TURNSOLVER_DLPROTECT_CACHE_TTL_HOURS: "24"
+    #   TURNSOLVER_DLPROTECT_CACHE_MAX_ENTRIES: "0"  # 0: unlimited
+    #   # Shared cache server: the resolved links are sent to it.
+    #   TURNSOLVER_DLPROTECT_REMOTE_CACHE_ENABLED: "true"
+    #   TURNSOLVER_DLPROTECT_REMOTE_CACHE_URL: https://cache.example/api
+    #   TURNSOLVER_DLPROTECT_REMOTE_CACHE_TIMEOUT_S: "5"
+    volumes:
+      - dlprotect-cache:/data/dlprotect-cache
 
-# volumes:
-#   dlprotect-cache:
+volumes:
+  dlprotect-cache:

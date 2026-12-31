@@ -1,8 +1,10 @@
 """Bounded pool of nodriver (CDP) browsers.
 
 Importing this module needs neither nodriver nor a browser: nodriver is imported
-inside the methods. One browser is launched per sessionless request and destroyed
-afterwards, so nothing leaks between callers and an idle service costs no browser.
+inside the methods. A sessionless request gets a browser nobody has used, which is
+destroyed afterwards, so nothing leaks between callers. To spare the launch time,
+up to ``warm_browsers`` of them may be started ahead (0: an idle service costs no
+browser).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from turnsolver.core.engine.base import (
     EngineError,
     Proxy,
     SolveContext,
+    parse_proxy,
     request_proxy,
 )
 from turnsolver.core.engine.drive import drive
@@ -45,6 +48,9 @@ class NodriverPool:
 
     Sessions pin their browser, so they may hold ``max_browsers - 1`` of them at
     most (the only one when ``max_browsers`` is 1).
+
+    A warm browser holds its slot for its whole life: ``checkout`` hands it over
+    with the slot, and refilling only ever takes a slot nobody is waiting for.
     """
 
     def __init__(
@@ -63,20 +69,53 @@ class NodriverPool:
         self._pinning = 0  # session browsers being checked out
         self._pinned_limit = max(1, settings.max_browsers - 1)
         self._profiles: set[str] = set()  # launching or running
+        self._warm: set[Browser] = set()  # idle, ready to be handed over; also live
+        self._launches: set[asyncio.Future[None]] = set()  # warm launches in progress
+        # One slot is always left to requests a warm browser cannot serve.
+        self._warm_target = min(settings.warm_browsers, settings.max_browsers - 1)
+        self._warm_proxy: Proxy | None = None
+        try:
+            self._warm_proxy = parse_proxy(None, settings.proxy_url)
+        except EngineError:  # reported by each request
+            self._warm_target = 0
+        self._refill_task: asyncio.Task[None] | None = None
+        self._closing = False
 
     @property
     def in_use(self) -> int:
-        return len(self._live)
+        """Browsers serving a request or pinned to a session."""
+        return len(self._live) - len(self._warm)
+
+    @property
+    def ready(self) -> int:
+        """Warm browsers waiting for a request."""
+        return len(self._warm)
 
     async def checkout(self, proxy: Proxy | None = None) -> Browser:
-        """Wait for a free slot and launch a browser. Pair with ``release``."""
-        await self._slots.acquire()
+        """Hand over a warm browser, or wait for a free slot and launch one.
+
+        Pair with ``release``.
+        """
+        while True:
+            if proxy == self._warm_proxy and (browser := self._take_warm()) is not None:
+                self._schedule_refill()
+                return browser
+            if not self._slots.locked() or not (self._warm or self._launches):
+                await self._slots.acquire()
+                break
+            if self._warm:  # launched for another proxy: its slot becomes ours
+                await self._evict_one_warm()
+                break
+            # A warm launch holds the slot we may need: queueing on the semaphore now
+            # would leave that browser idle while we wait.
+            await asyncio.wait(set(self._launches), return_when=asyncio.FIRST_COMPLETED)
         try:
             browser = await self._launcher(proxy)
         except BaseException:
             self._slots.release()
             raise
         self._live.add(browser)
+        self._schedule_refill()
         return browser
 
     async def release(self, browser: Browser) -> None:
@@ -84,18 +123,92 @@ class NodriverPool:
         if browser not in self._live:
             return
         self._live.discard(browser)
+        self._warm.discard(browser)
         self._pinned.discard(browser)
         # Shielded: a second cancellation must not leave the process running.
         await asyncio.shield(asyncio.ensure_future(self._dispose(browser)))
+        self._schedule_refill()  # the slot just freed can hold a warm browser again
 
-    async def _dispose(self, browser: Browser) -> None:
+    async def _dispose(self, browser: Browser, *, free_slot: bool = True) -> None:
         try:
             await asyncio.wait_for(browser.close(), _CLOSE_TIMEOUT * 3)
         except Exception as exc:
             self.logger.warning("browser close failed", extra={"error": type(exc).__name__})
         finally:
             self._profiles.discard(getattr(browser, "profile", ""))
+            if free_slot:
+                self._slots.release()
+
+    def _take_warm(self) -> Browser | None:
+        # Known limit: a warm browser that died or froze while idle is not detected;
+        # it is handed over and fails like any crashed browser would.
+        return self._warm.pop() if self._warm else None
+
+    async def _evict_one_warm(self) -> None:
+        """Destroy a warm browser and keep its slot for the caller.
+
+        Freeing the slot instead would let a refill grab it before the caller does.
+        """
+        browser = self._warm.pop()
+        self._live.discard(browser)
+        disposal = asyncio.ensure_future(self._dispose(browser, free_slot=False))
+        try:
+            await asyncio.shield(disposal)
+        except BaseException:
+            disposal.add_done_callback(lambda _: self._slots.release())
+            raise
+
+    async def _try_checkout(self, proxy: Proxy | None) -> Browser | None:
+        """``checkout`` for a refill: gives up rather than queues or raises."""
+        if self._closing or self._slots.locked():
+            return None
+        await self._slots.acquire()  # immediate: not locked
+        try:
+            browser = await self._launcher(proxy)
+        except Exception as exc:
             self._slots.release()
+            self.logger.warning("browser warm-up failed", extra={"error": type(exc).__name__})
+            return None
+        except BaseException:
+            self._slots.release()
+            raise
+        self._live.add(browser)
+        return browser
+
+    async def _refill(self) -> None:
+        try:
+            while not self._closing and len(self._warm) + len(self._launches) < self._warm_target:
+                launch = asyncio.get_running_loop().create_future()
+                self._launches.add(launch)
+                browser = None
+                try:
+                    browser = await self._try_checkout(self._warm_proxy)
+                    if browser is not None and not self._closing:
+                        self._warm.add(browser)
+                finally:
+                    self._launches.discard(launch)
+                    launch.set_result(None)
+                if browser is None:
+                    return
+                if self._closing:
+                    await self.release(browser)
+                    return
+        except Exception as exc:  # background task: nobody would retrieve it
+            self.logger.warning("browser warm-up failed", extra={"error": type(exc).__name__})
+
+    def _schedule_refill(self) -> None:
+        if not self._warm_target or self._closing:
+            return
+        if self._refill_task is None or self._refill_task.done():
+            self._refill_task = asyncio.create_task(self._refill())
+
+    async def refill_warm(self) -> None:
+        """Launch the missing warm browsers, as far as free slots allow."""
+        await self._refill()
+
+    def warm_up(self) -> None:
+        """Same, in the background."""
+        self._schedule_refill()
 
     async def _checkout_pinned(self, proxy: Proxy | None) -> Browser:
         """``checkout`` for a session: refuses rather than queues beyond the cap."""
@@ -137,6 +250,11 @@ class NodriverPool:
             raise
 
     async def close(self) -> None:
+        self._closing = True
+        if self._refill_task is not None:
+            self._refill_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._refill_task
         for browser in list(self._live):
             await self.release(browser)
 

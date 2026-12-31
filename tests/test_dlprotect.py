@@ -1,13 +1,19 @@
+import asyncio
+import base64
 import contextlib
 import importlib.util
 import json
+import logging
+import os
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from curl_cffi import requests as curl_requests
 from fastapi.testclient import TestClient
 
 from tests.helpers import make_png
 from turnsolver.addons.dlprotect import is_dlprotect_link, resolver
-from turnsolver.addons.dlprotect.cache import cache_key
+from turnsolver.addons.dlprotect.cache import CacheStack, LocalCache, RemoteCache, cache_key
 from turnsolver.app import build_app
 from turnsolver.config import Settings
 from turnsolver.core.engine.fake import FakeBrowser, FakePage
@@ -130,7 +136,11 @@ def test_local_cache(monkeypatch, tmp_path):
         "cache_source": "local",
     }
     assert app.state.pool.acquired == 1
-    assert client.get("/resolve/cache/stats").json() == {"enabled": True, "entries": 1}
+    assert client.get("/resolve/cache/stats").json() == {
+        "enabled": True,
+        "entries": 1,
+        "remote_enabled": False,
+    }
 
     app.state.pool.browser.page = DlPage()
     body = client.post("/resolve", json={"url": LINK, "disable_cache": True}).json()
@@ -138,13 +148,289 @@ def test_local_cache(monkeypatch, tmp_path):
     assert app.state.pool.acquired == 2
 
 
-def test_no_cache_by_default():
+def test_cache_defaults(monkeypatch):
+    for name in ("TURNSOLVER_DLPROTECT_CACHE_DIR", "TURNSOLVER_WARM_BROWSERS"):
+        monkeypatch.delenv(name)
+    settings = Settings()
+    assert settings.dlprotect_cache_enabled and settings.warm_browsers == 1
+    assert settings.dlprotect_cache_dir.as_posix() == "/data/dlprotect-cache"
+    assert settings.dlprotect_cache_ttl_hours == 24
+    assert settings.dlprotect_cache_max_entries == 0
+    assert not settings.dlprotect_remote_cache_enabled
+    assert settings.dlprotect_remote_cache_timeout_s == 5.0
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("TURNSOLVER_DLPROTECT_CACHE_ENABLED", "false"), ("TURNSOLVER_DLPROTECT_CACHE_DIR", "")],
+)
+def test_cache_can_be_turned_off(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
     app, client = make(DlPage())
     client.post("/resolve", json={"url": LINK})
     app.state.pool.browser.page = DlPage()
     client.post("/resolve", json={"url": LINK})
     assert app.state.pool.acquired == 2
-    assert client.get("/resolve/cache/stats").json() == {"enabled": False, "entries": 0}
+    assert client.get("/resolve/cache/stats").json() == {
+        "enabled": False,
+        "entries": 0,
+        "remote_enabled": False,
+    }
+
+
+def test_the_rl_parameter_is_part_of_the_cache_key():
+    base = "https://dl-protect.link/abc123"
+    assert cache_key(f"{base}?fn=x&rl=a2") != cache_key(f"{base}?fn=x&rl=b2")
+    assert cache_key(f"{base}?fn=x&rl=a2") != cache_key(f"{base}?fn=x")
+    assert cache_key(f"{base}?fn=x&rl=a2") == cache_key(f"{base}?fn=y&rl=a2")
+    assert cache_key(f"{base}?fn=x") == cache_key(base)
+
+
+def age(directory, url, hours):
+    path = directory / f"{cache_key(url)}.json"
+    entry = json.loads(path.read_text())
+    entry["resolved_at"] = (datetime.now(UTC) - timedelta(hours=hours)).isoformat()
+    path.write_text(json.dumps(entry))
+    return path
+
+
+def test_an_expired_entry_is_dropped_when_read(tmp_path):
+    cache = LocalCache(tmp_path, ttl_seconds=3600)
+    cache.put(LINK, FINAL)
+    assert cache.get(LINK) == FINAL
+    path = age(tmp_path, LINK, hours=2)
+    assert cache.get(LINK) is None
+    assert not path.exists()
+
+
+def test_without_ttl_entries_never_expire(tmp_path):
+    cache = LocalCache(tmp_path)
+    cache.put(LINK, FINAL)
+    age(tmp_path, LINK, hours=10**5)
+    assert cache.purge() == 0 and cache.get(LINK) == FINAL
+
+
+def test_purge_deletes_expired_entries_nobody_reads(tmp_path):
+    cache = LocalCache(tmp_path, ttl_seconds=3600)
+    cache.put(LINK, FINAL)
+    cache.put(f"{LINK}&rl=b2", FINAL)
+    old = age(tmp_path, LINK, hours=2)
+    foreign = tmp_path / "settings.json"  # not ours: never touched
+    foreign.write_text("{}")
+    os.utime(foreign, (0, 0))
+    assert cache.purge() == 1
+    assert not old.exists() and foreign.exists() and cache.count() == 1
+
+
+def test_purge_keeps_the_most_recent_entries(tmp_path):
+    cache = LocalCache(tmp_path, max_entries=3)
+    links = [f"https://dl-protect.link/{n}" for n in range(5)]
+    for hours, link in zip((5, 4, 3, 2, 1), links, strict=True):
+        cache.put(link, FINAL)
+        age(tmp_path, link, hours)
+    assert cache.purge() == 2
+    assert cache.count() == 3
+    assert [cache.get(link) for link in links] == [None, None, FINAL, FINAL, FINAL]
+
+
+def test_purge_orders_entries_written_in_quick_succession(tmp_path):
+    cache = LocalCache(tmp_path, max_entries=2)
+    links = [f"https://dl-protect.link/{n}" for n in range(4)]
+    for link in links:
+        cache.put(link, FINAL)
+    cache.purge()
+    assert [cache.get(link) for link in links] == [None, None, FINAL, FINAL]
+
+
+async def test_the_resolver_purges_the_local_cache(tmp_path):
+    app, _ = make(DlPage())
+    resolver_ = app.state.resolvers["dlprotect"]
+    resolver_.cache.local.put(LINK, FINAL)
+    age(tmp_path / "dlprotect-cache", LINK, hours=25)
+    assert await resolver_.purge() == 1
+
+
+def test_an_unwritable_directory_disables_the_local_cache(monkeypatch, tmp_path, caplog):
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    monkeypatch.setenv("TURNSOLVER_DLPROTECT_CACHE_DIR", str(blocker / "cache"))
+    with caplog.at_level(logging.WARNING, logger="turnsolver"):
+        _, client = make(DlPage())
+    assert "local cache disabled" in caplog.text
+    assert client.post("/resolve", json={"url": LINK}).json()["resolved_url"] == FINAL
+    assert client.get("/resolve/cache/stats").json()["enabled"] is False
+
+
+class FakeRemote:
+    """Stands in for the cache server, behind curl_cffi."""
+
+    def __init__(self, value=None, ok=True):
+        self.value = value
+        self.ok = ok
+        self.calls = []
+        self.error = None
+        self.write_gate = None  # an Event holding the POSTs back
+
+    def session(self):
+        remote = self
+
+        class Session:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def request(self, method, url, *, params, **options):
+                remote.calls.append((method, url, params, options["timeout"]))
+                if method == "POST" and remote.write_gate:
+                    await remote.write_gate.wait()
+                if remote.error:
+                    raise remote.error
+                body = {"ok": remote.ok, "value": remote.value}
+                return type("Response", (), {"json": lambda _: body})()
+
+        return Session()
+
+    @property
+    def methods(self):
+        return [method for method, *_ in self.calls]
+
+
+REMOTE_URL = "https://cache.example/api"
+
+
+@pytest.fixture
+def remote(monkeypatch):
+    fake = FakeRemote()
+    monkeypatch.setattr(curl_requests, "AsyncSession", fake.session)
+    monkeypatch.setenv("TURNSOLVER_DLPROTECT_REMOTE_CACHE_ENABLED", "true")
+    monkeypatch.setenv("TURNSOLVER_DLPROTECT_REMOTE_CACHE_URL", REMOTE_URL)
+    return fake
+
+
+def b64(value):
+    return base64.b64encode(value.encode()).decode()
+
+
+def test_a_remote_hit_needs_no_browser_and_is_kept_locally(remote):
+    remote.value = FINAL
+    app, client = make(DlPage())
+    body = client.post("/resolve", json={"url": LINK}).json()
+    assert body == {"resolved_url": FINAL, "cached": True, "cache_source": "remote"}
+    assert app.state.pool.acquired == 0
+    assert remote.calls == [("GET", REMOTE_URL, {"method": "get", "l": b64(LINK)}, 5.0)]
+    assert client.post("/resolve", json={"url": LINK}).json()["cache_source"] == "local"
+    assert len(remote.calls) == 1
+    assert client.get("/resolve/cache/stats").json()["remote_enabled"] is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "javascript:alert(1)",
+        "ftp://host.example/file",
+        "https://",
+        "http://[",
+        42,
+        ["https://host.example/"],
+        "https://host.example/" + "a" * 2048,
+    ],
+)
+def test_an_unsafe_remote_answer_is_a_miss(remote, value):
+    remote.value = value
+    app, client = make(DlPage())
+    body = client.post("/resolve", json={"url": LINK}).json()
+    assert body == {"resolved_url": FINAL, "cached": False}
+    assert app.state.pool.acquired == 1
+
+
+def test_a_refused_or_failing_remote_never_fails_a_resolution(remote):
+    remote.value, remote.ok = FINAL, False
+    app, client = make(DlPage())
+    assert client.post("/resolve", json={"url": LINK}).json()["cached"] is False
+    remote.error = ConnectionError("down")
+    app.state.pool.browser.page = DlPage()
+    with client:  # the shutdown waits for the failing write
+        body = client.post("/resolve", json={"url": f"{LINK}&rl=b2"}).json()
+    assert body == {"resolved_url": FINAL, "cached": False}
+    assert remote.methods == ["GET", "POST", "GET", "POST"]
+
+
+def test_a_resolution_is_written_to_both_caches(remote, tmp_path):
+    _, client = make(DlPage())
+    with client:  # leaving it settles the background write
+        client.post("/resolve", json={"url": LINK})
+    assert (tmp_path / "dlprotect-cache" / f"{cache_key(LINK)}.json").exists()
+    assert remote.methods == ["GET", "POST"]
+    assert remote.calls[-1][2] == {"method": "post", "l": b64(LINK), "r": b64(FINAL)}
+
+
+def test_the_remote_cache_can_be_skipped_per_request(remote, tmp_path):
+    remote.value = FINAL
+    app, client = make(DlPage())
+    body = client.post("/resolve", json={"url": LINK, "disable_remote_cache": True}).json()
+    assert body["cached"] is False and app.state.pool.acquired == 1
+    assert remote.calls == []
+    assert (tmp_path / "dlprotect-cache" / f"{cache_key(LINK)}.json").exists()
+
+
+def test_disable_cache_skips_the_remote_cache_too(remote, tmp_path):
+    remote.value = FINAL
+    app, client = make(DlPage())
+    with client:
+        body = client.post("/resolve", json={"url": LINK, "disable_cache": True}).json()
+    assert body["cached"] is False and app.state.pool.acquired == 1
+    assert remote.calls == []
+    assert not (tmp_path / "dlprotect-cache" / f"{cache_key(LINK)}.json").exists()
+
+
+async def test_the_remote_write_does_not_delay_the_caller(remote):
+    remote.write_gate = asyncio.Event()
+    stack = CacheStack(None, RemoteCache(REMOTE_URL))
+    await asyncio.wait_for(stack.put(LINK, FINAL), 0.5)
+    closing = asyncio.create_task(stack.close())
+    await asyncio.sleep(0.01)
+    assert remote.methods == ["POST"] and not closing.done()
+    remote.write_gate.set()
+    await asyncio.wait_for(closing, 0.5)
+    assert not stack._writes
+
+
+async def test_close_cancels_a_remote_write_that_hangs(remote):
+    remote.write_gate = asyncio.Event()  # never set
+    stack = CacheStack(None, RemoteCache(REMOTE_URL, timeout_s=0.01))
+    await stack.put(LINK, FINAL)
+    await asyncio.wait_for(stack.close(), 0.5)
+    assert not stack._writes
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("TURNSOLVER_DLPROTECT_REMOTE_CACHE_ENABLED", "false"),
+        ("TURNSOLVER_DLPROTECT_REMOTE_CACHE_URL", ""),
+    ],
+)
+def test_the_remote_cache_is_opt_in(remote, monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    _, client = make(DlPage())
+    client.post("/resolve", json={"url": LINK})
+    assert remote.calls == []
+    assert client.get("/resolve/cache/stats").json()["remote_enabled"] is False
+
+
+@pytest.mark.parametrize(("url", "warned"), [("http://cache.example/", True), (REMOTE_URL, False)])
+def test_a_plain_http_remote_is_reported(url, warned, caplog):
+    RemoteCache(url)
+    assert ("plain http" in caplog.text) is warned
+
+
+async def test_an_empty_stack_is_a_miss():
+    stack = CacheStack(None, None)
+    await stack.put(LINK, FINAL)
+    assert await stack.get(LINK) == (None, None)
+    assert await stack.purge() == 0
 
 
 class SpinnerPage(FakePage):

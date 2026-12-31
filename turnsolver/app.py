@@ -45,6 +45,10 @@ def build_app(settings: Settings | None = None, *, engine: Engine | None = None)
             try:
                 await sessions.purge_expired()
                 await pool.reap()
+                for resolver in list(state.resolvers.values()):
+                    if purge := getattr(resolver, "purge", None):
+                        await purge()
+                await pool.refill_warm()  # last: a launch may take a while
             except Exception as exc:
                 logger.warning("maintenance failed", extra={"error": type(exc).__name__})
             await asyncio.sleep(_MAINTENANCE_SECONDS)
@@ -52,6 +56,7 @@ def build_app(settings: Settings | None = None, *, engine: Engine | None = None)
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI):
         task = asyncio.create_task(maintain())
+        pool.warm_up()
         try:
             yield
         finally:
@@ -60,6 +65,9 @@ def build_app(settings: Settings | None = None, *, engine: Engine | None = None)
                 await task
             await sessions.close()
             await pool.close()
+            for resolver in list(state.resolvers.values()):
+                if close := getattr(resolver, "close", None):
+                    await close()
 
     app = FastAPI(title="turnsolver", version=__version__, lifespan=lifespan)
     state = app.state
@@ -71,7 +79,7 @@ def build_app(settings: Settings | None = None, *, engine: Engine | None = None)
     state.pool = pool
     state.engine = engine or pool
     state.fast = FastHTTP(settings)
-    state.metrics = api.Metrics(lambda: pool.in_use)
+    state.metrics = api.Metrics(lambda: pool.in_use, lambda: pool.ready)
 
     def make_context(session: Session | None = None) -> SolveContext:
         return SolveContext(settings, get_logger("solve"), hooks, solvers, session)

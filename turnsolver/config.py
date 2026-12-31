@@ -32,6 +32,18 @@ class Settings(BaseSettings):
     # May embed credentials, hence excluded from repr.
     proxy_url: str | None = Field(None, repr=False)
     browser_bin: Path | None = None
+    # Idle browsers launched ahead of the requests, at most max_browsers - 1 (0: none).
+    warm_browsers: int = Field(1, ge=0)
+    # dl-protect cache of resolved links. An empty directory also turns it off.
+    dlprotect_cache_enabled: bool = True
+    dlprotect_cache_dir: Path | None = Path("/data/dlprotect-cache")
+    dlprotect_cache_ttl_hours: int = Field(24, ge=0)  # 0: entries never expire
+    dlprotect_cache_max_entries: int = Field(0, ge=0)  # 0: unlimited
+    # Shared cache server, opt-in: the links resolved are sent to it.
+    dlprotect_remote_cache_enabled: bool = False
+    # May embed credentials, hence excluded from repr.
+    dlprotect_remote_cache_url: str | None = Field(None, repr=False)
+    dlprotect_remote_cache_timeout_s: float = Field(5.0, gt=0)
 
     @field_validator("addons_enabled", mode="before")
     @classmethod
@@ -45,7 +57,13 @@ class Settings(BaseSettings):
             return json.loads(value)
         return [name.strip() for name in value.split(",") if name.strip()]
 
-    @field_validator("proxy_url", "browser_bin", mode="before")
+    @field_validator(
+        "proxy_url",
+        "browser_bin",
+        "dlprotect_cache_dir",
+        "dlprotect_remote_cache_url",
+        mode="before",
+    )
     @classmethod
     def _empty_is_none(cls, value: Any) -> Any:
         return None if value == "" else value

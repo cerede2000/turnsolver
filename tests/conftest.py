@@ -15,10 +15,13 @@ from turnsolver.logging import get_logger
 
 
 @pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
+def clean_env(monkeypatch, tmp_path):
     for name in list(os.environ):
         if name.startswith("TURNSOLVER_") and name != "TURNSOLVER_BROWSER_BIN":
             monkeypatch.delenv(name)
+    # Tests stay out of /data, and only launch warm browsers when they ask for them.
+    monkeypatch.setenv("TURNSOLVER_DLPROTECT_CACHE_DIR", str(tmp_path / "dlprotect-cache"))
+    monkeypatch.setenv("TURNSOLVER_WARM_BROWSERS", "0")
 
 
 class FakeCurl:

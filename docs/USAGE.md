@@ -121,14 +121,15 @@ Suit un lien `dl-protect.<tld>` (avec ou sans `www.`) dans un navigateur du pool
 
 ```sh
 curl -s http://127.0.0.1:8191/resolve -H 'Content-Type: application/json' \
-  -d '{"url": "https://dl-protect.link/abc123", "disable_cache": false}'
+  -d '{"url": "https://dl-protect.link/abc123", "disable_cache": false, "disable_remote_cache": false}'
 ```
 
 ```json
 {"resolved_url": "https://hebergeur.example/fichier", "cached": false}
 ```
 
-Depuis le cache local : `{"resolved_url": "...", "cached": true, "cache_source": "local"}`.
+Depuis un cache : `{"resolved_url": "...", "cached": true, "cache_source": "local"}`
+(ou `"remote"`).
 
 En cas d'échec, la réponse reste en HTTP 200 : **testez la présence de `error`**.
 `resolved_url` reprend alors le lien d'origine.
@@ -137,8 +138,9 @@ En cas d'échec, la réponse reste en HTTP 200 : **testez la présence de `error
 {"resolved_url": "https://dl-protect.link/abc123", "cached": false, "error": "timeout"}
 ```
 
-La résolution est bornée à 150 s. `disable_cache` évite la lecture et l'écriture du cache.
-La clé de cache ignore la chaîne de requête de l'URL.
+La résolution est bornée à 150 s. `disable_cache` évite la lecture et l'écriture de tous les
+caches, `disable_remote_cache` celles du seul cache externe. La clé de cache retient le paramètre
+`rl` de l'URL et ignore le reste de la chaîne de requête.
 
 ### dlprotect : GET /resolve/cache/stats
 
@@ -147,10 +149,13 @@ curl -s http://127.0.0.1:8191/resolve/cache/stats
 ```
 
 ```json
-{"enabled": false, "entries": 0}
+{"enabled": true, "entries": 0, "remote_enabled": false}
 ```
 
-Le cache n'est actif que si `TURNSOLVER_DLPROTECT_CACHE_DIR` est défini.
+Le cache local est actif par défaut, sauf si son dossier n'est pas inscriptible (hors image
+Docker, définissez `TURNSOLVER_DLPROTECT_CACHE_DIR`). Ses entrées expirent après 24 h et sont
+purgées toutes les 30 s. Le cache externe est désactivé par défaut : il transmet les liens
+résolus à un tiers (détails dans [API.md](API.md)).
 
 ### loadix : identifiants
 
@@ -255,7 +260,14 @@ Tout se règle par variables d'environnement (aucun fichier `.env` n'est lu par 
 | `TURNSOLVER_SESSION_TTL_MINUTES` | `30` | Durée de vie d'une session sans TTL explicite |
 | `TURNSOLVER_MAX_TIMEOUT_MS` | `180000` | Plafond du `maxTimeout` d'une requête |
 | `TURNSOLVER_NO_SANDBOX` | `false` | Lance le navigateur avec `--no-sandbox` (automatique en root ; `true` dans l'image) |
-| `TURNSOLVER_DLPROTECT_CACHE_DIR` | vide (cache désactivé) | Dossier du cache dl-protect, un fichier JSON par lien |
+| `TURNSOLVER_WARM_BROWSERS` | `1` | Navigateurs préchauffés, au plus `MAX_BROWSERS - 1` (`0` : aucun) |
+| `TURNSOLVER_DLPROTECT_CACHE_ENABLED` | `true` | Cache local dl-protect |
+| `TURNSOLVER_DLPROTECT_CACHE_DIR` | `/data/dlprotect-cache` | Dossier du cache, un fichier JSON par lien (vide : désactivé) |
+| `TURNSOLVER_DLPROTECT_CACHE_TTL_HOURS` | `24` | Durée de vie d'une entrée (`0` : illimitée) |
+| `TURNSOLVER_DLPROTECT_CACHE_MAX_ENTRIES` | `0` | Nombre maximal d'entrées (`0` : illimité) |
+| `TURNSOLVER_DLPROTECT_REMOTE_CACHE_ENABLED` | `false` | Cache externe (opt-in) |
+| `TURNSOLVER_DLPROTECT_REMOTE_CACHE_URL` | vide | URL du serveur externe (préférer `https`) |
+| `TURNSOLVER_DLPROTECT_REMOTE_CACHE_TIMEOUT_S` | `5` | Délai d'un appel au serveur externe |
 
 Les extras Python conditionnent les fonctions : `browser` (nodriver), `vision` (OpenCV,
 solveur Turnstile), `loadix` (signature BIP39). L'image Docker les installe tous.
@@ -290,10 +302,12 @@ et journalisé).
 | `turnsolver_requests_total` | compteur | `cmd`, `status` (`ok`/`error`), `path` (`fast`/`browser`/`none`) |
 | `turnsolver_request_duration_seconds` | histogramme | `cmd` |
 | `turnsolver_browsers_in_use` | jauge | aucun |
+| `turnsolver_browsers_ready` | jauge | aucun |
 
 Les compteurs et durées couvrent les commandes `/v1` seulement, pas les routes des addons.
-`path` vaut `none` pour les commandes de session et les requêtes en échec. La jauge compte
-tous les navigateurs du pool, addons compris.
+`path` vaut `none` pour les commandes de session et les requêtes en échec. `in_use` compte les
+navigateurs en service ou épinglés à une session, addons compris ; `ready` les navigateurs
+préchauffés en attente.
 
 ## Écrire un addon
 
@@ -386,8 +400,11 @@ circulaire empêche le démarrage.
 - **Chemin rapide** : chaque requête `/v1` passe d'abord par `curl_cffi`, sans navigateur.
 - **Pool borné** : `TURNSOLVER_MAX_BROWSERS` limite les processus Chromium ; les requêtes
   en trop attendent un créneau, dans la limite de leur délai.
-- **Navigateur jetable** : hors session, un navigateur est lancé puis détruit à chaque
-  usage ; au repos, aucun ne tourne.
+- **Navigateur jetable** : hors session, chaque usage reçoit un navigateur neuf, détruit
+  ensuite.
+- **Préchauffage** : `TURNSOLVER_WARM_BROWSERS` navigateurs (1 par défaut) sont lancés
+  d'avance et remplacés dès qu'ils sont pris, sans jamais dépasser `MAX_BROWSERS` ni faire
+  attendre une requête. Au repos, ce sont les seuls à tourner (`0` : aucun).
 - **Headless** par défaut en exécution native ; l'image Docker tourne non-headless sous Xvfb.
 - **Nettoyage** : toutes les 30 s, les sessions expirées sont purgées et les processus
   navigateur orphelins de turnsolver sont tués.

@@ -35,7 +35,7 @@ _COMMANDS = _REQUEST_COMMANDS | {"sessions.create", "sessions.list", "sessions.d
 class Metrics:
     """One registry per app, so several apps can live in one process."""
 
-    def __init__(self, browsers_in_use) -> None:
+    def __init__(self, browsers_in_use, browsers_ready) -> None:
         self.registry = CollectorRegistry()
         self.requests = Counter(
             "turnsolver_requests",
@@ -51,8 +51,13 @@ class Metrics:
             registry=self.registry,
         )
         Gauge(
-            "turnsolver_browsers_in_use", "Browsers currently running", registry=self.registry
+            "turnsolver_browsers_in_use",
+            "Browsers serving a request or pinned to a session",
+            registry=self.registry,
         ).set_function(browsers_in_use)
+        Gauge(
+            "turnsolver_browsers_ready", "Warm browsers waiting", registry=self.registry
+        ).set_function(browsers_ready)
 
 
 class RequestError(ValueError):
