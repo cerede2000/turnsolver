@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -51,6 +52,9 @@ class NodriverPool:
 
     A warm browser holds its slot for its whole life: ``checkout`` hands it over
     with the slot, and refilling only ever takes a slot nobody is waiting for.
+
+    ``close_warm`` drops the warm browsers of an idle pool; none is launched again
+    until the next ``checkout``.
     """
 
     def __init__(
@@ -59,6 +63,7 @@ class NodriverPool:
         *,
         launcher: Launcher | None = None,
         logger: logging.Logger | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.settings = settings
         self.logger = logger or get_logger("engine")
@@ -80,11 +85,22 @@ class NodriverPool:
             self._warm_target = 0
         self._refill_task: asyncio.Task[None] | None = None
         self._closing = False
+        self.clock = clock
+        self._last_active = clock()
+        self._idle = False  # warm browsers were closed: none until the next checkout
 
     @property
     def in_use(self) -> int:
         """Browsers serving a request or pinned to a session."""
         return len(self._live) - len(self._warm)
+
+    def idle_for(self) -> float:
+        """Seconds since a browser was last asked for or given back."""
+        return self.clock() - self._last_active
+
+    def _mark_active(self) -> None:
+        self._idle = False
+        self._last_active = self.clock()
 
     @property
     def ready(self) -> int:
@@ -96,6 +112,7 @@ class NodriverPool:
 
         Pair with ``release``.
         """
+        self._mark_active()
         while True:
             if proxy == self._warm_proxy and (browser := self._take_warm()) is not None:
                 self._schedule_refill()
@@ -122,6 +139,7 @@ class NodriverPool:
         """Destroy the browser and free its slot; safe to call twice."""
         if browser not in self._live:
             return
+        self._last_active = self.clock()
         self._live.discard(browser)
         self._warm.discard(browser)
         self._pinned.discard(browser)
@@ -177,7 +195,11 @@ class NodriverPool:
 
     async def _refill(self) -> None:
         try:
-            while not self._closing and len(self._warm) + len(self._launches) < self._warm_target:
+            while (
+                not self._closing
+                and not self._idle
+                and len(self._warm) + len(self._launches) < self._warm_target
+            ):
                 launch = asyncio.get_running_loop().create_future()
                 self._launches.add(launch)
                 browser = None
@@ -197,7 +219,7 @@ class NodriverPool:
             self.logger.warning("browser warm-up failed", extra={"error": type(exc).__name__})
 
     def _schedule_refill(self) -> None:
-        if not self._warm_target or self._closing:
+        if not self._warm_target or self._closing or self._idle:
             return
         if self._refill_task is None or self._refill_task.done():
             self._refill_task = asyncio.create_task(self._refill())
@@ -210,8 +232,17 @@ class NodriverPool:
         """Same, in the background."""
         self._schedule_refill()
 
+    async def close_warm(self) -> None:
+        """Destroy the warm browsers and stop replacing them until the next ``checkout``."""
+        self._idle = True
+        # Read again at each turn: a checkout may take a warm browser while another
+        # one is closing, and that one is no longer ours to destroy.
+        while self._idle and self._warm:
+            await self.release(next(iter(self._warm)))
+
     async def _checkout_pinned(self, proxy: Proxy | None) -> Browser:
         """``checkout`` for a session: refuses rather than queues beyond the cap."""
+        self._mark_active()
         if len(self._pinned) + self._pinning >= self._pinned_limit:
             raise EngineError("too many active sessions")
         self._pinning += 1
@@ -292,8 +323,11 @@ class NodriverPool:
             await browser.prepare()
             return browser
         except BaseException as exc:
-            await _destroy(driver, profile)
-            self._profiles.discard(name)
+            try:
+                await _destroy(driver, profile)
+            finally:
+                # Even if cancelled meanwhile: a tracked profile is never reaped.
+                self._profiles.discard(name)
             if isinstance(exc, FileNotFoundError):
                 raise EngineError("no Chrome/Chromium found (set TURNSOLVER_BROWSER_BIN)") from exc
             raise

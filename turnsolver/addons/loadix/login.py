@@ -73,7 +73,7 @@ async def _attempt(ctx: AddonContext, config: LoadixConfig, username: str | None
 
         if status != 200 or not data.get("accessToken"):
             raise _api_error(status, data)
-        cookies = "; ".join(f"{c.name}={c.value}" for c in client.cookies.jar)
+        cookies = "; ".join(f"{c.name}={c.value}" for c in client.cookies.jar if c.value)
 
     session: dict[str, Any] = {
         "accessToken": data["accessToken"],

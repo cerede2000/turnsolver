@@ -21,8 +21,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from curl_cffi import requests as curl_requests
-
 from turnsolver.config import Settings
 
 _ENTRY_NAME = re.compile(r"^[0-9a-f]{32}\.json$")
@@ -190,6 +188,7 @@ class RemoteCache:
         self.url = url
         self.timeout_s = timeout_s
         self.logger = logger or logging.getLogger(__name__)
+        self._session = None  # opened by the first call, then reused
         if url.lower().startswith("http://"):
             self.logger.warning("remote cache over plain http: links travel unencrypted")
 
@@ -211,9 +210,18 @@ class RemoteCache:
         except Exception as exc:
             self.logger.warning("remote cache write failed", extra={"error": type(exc).__name__})
 
+    async def close(self) -> None:
+        session, self._session = self._session, None
+        if session is not None:
+            await session.close()
+
     async def _request(self, method: str, params: dict[str, str]):
-        async with curl_requests.AsyncSession() as session:
-            return await session.request(method, self.url, params=params, timeout=self.timeout_s)
+        if self._session is None:
+            from curl_cffi import requests as curl_requests  # lazy: heavy native import
+
+            # No cookies: the server cannot tie the calls together.
+            self._session = curl_requests.AsyncSession(discard_cookies=True)
+        return await self._session.request(method, self.url, params=params, timeout=self.timeout_s)
 
 
 class CacheStack:
@@ -250,12 +258,14 @@ class CacheStack:
 
     async def close(self) -> None:
         """Let the pending remote writes finish, up to one timeout; cancel the rest."""
-        if self.remote is None or not self._writes:
+        if self.remote is None:
             return
-        _, late = await asyncio.wait(set(self._writes), timeout=self.remote.timeout_s)
-        for write in late:
-            write.cancel()
-        await asyncio.gather(*late, return_exceptions=True)
+        if self._writes:
+            _, late = await asyncio.wait(set(self._writes), timeout=self.remote.timeout_s)
+            for write in late:
+                write.cancel()
+            await asyncio.gather(*late, return_exceptions=True)
+        await self.remote.close()
 
     async def purge(self) -> int:
         """Purge the local cache, off the event loop."""

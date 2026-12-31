@@ -30,6 +30,14 @@ from turnsolver.logging import get_logger, setup_logging
 _MAINTENANCE_SECONDS = 30
 
 
+async def _keep_warm(pool: NodriverPool, idle_seconds: int) -> None:
+    """Close the warm browsers of an idle pool, else launch the missing ones."""
+    if idle_seconds and pool.in_use == 0 and pool.idle_for() >= idle_seconds:
+        await pool.close_warm()
+    else:
+        await pool.refill_warm()
+
+
 def build_app(settings: Settings | None = None, *, engine: Engine | None = None) -> FastAPI:
     settings = settings or Settings()
     setup_logging(settings.log_level)
@@ -48,7 +56,8 @@ def build_app(settings: Settings | None = None, *, engine: Engine | None = None)
                 for resolver in list(state.resolvers.values()):
                     if purge := getattr(resolver, "purge", None):
                         await purge()
-                await pool.refill_warm()  # last: a launch may take a while
+                # Last: a launch may take a while.
+                await _keep_warm(pool, settings.warm_idle_seconds)
             except Exception as exc:
                 logger.warning("maintenance failed", extra={"error": type(exc).__name__})
             await asyncio.sleep(_MAINTENANCE_SECONDS)

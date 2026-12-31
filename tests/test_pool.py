@@ -5,8 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from turnsolver.app import _keep_warm
 from turnsolver.config import Settings
 from turnsolver.core.dto import V1Request
+from turnsolver.core.engine import browser as browser_module
 from turnsolver.core.engine.base import EngineError, Proxy
 from turnsolver.core.engine.browser import NodriverPool, reap_orphans
 from turnsolver.core.engine.fake import FakeBrowser, FakePage
@@ -401,3 +403,120 @@ async def test_an_invalid_default_proxy_only_disables_warm_up():
     pool.warm_up()
     await pool.refill_warm()
     assert pool.ready == 0
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+async def idle_pool(max_browsers=3, warm=2):
+    """A pool with its warm browsers ready, on a clock that only moves by hand."""
+    clock, launcher = Clock(), Launcher()
+    settings = Settings(max_browsers=max_browsers, warm_browsers=warm)
+    pool = NodriverPool(settings, launcher=launcher, clock=clock)
+    await pool.refill_warm()
+    assert pool.ready == warm
+    return pool, launcher, clock
+
+
+async def test_an_idle_pool_closes_its_warm_browsers():
+    pool, launcher, clock = await idle_pool()
+    clock.now += 299
+    await _keep_warm(pool, 300)
+    assert pool.ready == 2 and pool.idle_for() == 299
+    clock.now += 1
+    await _keep_warm(pool, 300)
+    assert pool.ready == 0 and all(b.closed for b in launcher.browsers)
+    assert pool._slots._value == 3
+    for _ in range(2):  # no flapping, however long it stays idle
+        await _keep_warm(pool, 300)
+        await settle()
+        clock.now += 1000
+    assert pool.ready == 0 and len(launcher.browsers) == 2
+    assert await free_slots(pool) == 3
+
+
+async def test_zero_idle_seconds_never_closes():
+    pool, launcher, clock = await idle_pool()
+    clock.now += 1e9
+    await _keep_warm(pool, 0)
+    assert pool.ready == 2 and not any(b.closed for b in launcher.browsers)
+    await pool.close()
+
+
+async def test_a_pool_in_use_is_not_idle():
+    pool, _, clock = await idle_pool()
+    held = await pool.checkout()
+    await settle()
+    clock.now += 1000
+    await _keep_warm(pool, 300)
+    assert pool.ready == 2 and pool.in_use == 1
+    await pool.release(held)
+    assert pool.idle_for() == 0  # the delay starts over at the release
+    await _keep_warm(pool, 300)
+    assert pool.ready == 2
+    assert await free_slots(pool) == 3
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids=["request", "session"])
+async def test_a_checkout_ends_the_idle_state(pinned):
+    pool, launcher, clock = await idle_pool()
+    clock.now += 300
+    await _keep_warm(pool, 300)
+    checkout = pool._checkout_pinned if pinned else pool.checkout
+    browser = await asyncio.wait_for(checkout(None), 1)
+    await settle()
+    assert pool.ready == 2 and pool.in_use == 1 and pool.idle_for() == 0
+    assert launcher.peak == 3
+    await pool.release(browser)
+    assert await free_slots(pool) == 3
+
+
+async def test_a_checkout_during_close_warm_keeps_its_browser():
+    class SlowClose(FakeBrowser):
+        async def close(self):
+            await asyncio.sleep(0.02)
+            await super().close()
+
+    async def launcher(proxy):
+        return SlowClose()
+
+    pool = NodriverPool(Settings(max_browsers=3, warm_browsers=2), launcher=launcher)
+    await pool.refill_warm()
+    closing = asyncio.create_task(pool.close_warm())
+    await asyncio.sleep(0.005)  # the first browser is closing
+    held = await asyncio.wait_for(pool.checkout(), 1)
+    await asyncio.wait_for(closing, 1)
+    await settle()
+    assert not held.closed and pool.in_use == 1
+    await pool.release(held)
+    assert await free_slots(pool) == 3
+
+
+async def test_a_cancelled_launch_cleanup_forgets_the_profile(monkeypatch, tmp_path):
+    destroying = asyncio.Event()
+
+    async def start(**kwargs):
+        await asyncio.sleep(10)
+
+    async def destroy(driver, profile):
+        destroying.set()
+        await asyncio.sleep(10)
+
+    monkeypatch.setitem(sys.modules, "nodriver", SimpleNamespace(start=start))
+    monkeypatch.setattr(browser_module, "_destroy", destroy)
+    monkeypatch.setattr(browser_module.tempfile, "tempdir", str(tmp_path))
+    pool = NodriverPool(Settings(max_browsers=1))
+    launch = asyncio.create_task(pool.checkout())
+    await settle()
+    assert len(pool._profiles) == 1
+    launch.cancel()
+    await asyncio.wait_for(destroying.wait(), 1)
+    launch.cancel()  # again, while the half-started browser is being destroyed
+    with pytest.raises(asyncio.CancelledError):
+        await launch
+    assert not pool._profiles and not pool._slots.locked()

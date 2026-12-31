@@ -270,16 +270,16 @@ class FakeRemote:
         self.calls = []
         self.error = None
         self.write_gate = None  # an Event holding the POSTs back
+        self.opened = []  # the options of each session
+        self.closed = 0
 
-    def session(self):
+    def session(self, **init):
         remote = self
+        remote.opened.append(init)
 
         class Session:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *exc):
-                return False
+            async def close(self):
+                remote.closed += 1
 
             async def request(self, method, url, *, params, **options):
                 remote.calls.append((method, url, params, options["timeout"]))
@@ -403,6 +403,16 @@ async def test_close_cancels_a_remote_write_that_hangs(remote):
     await stack.put(LINK, FINAL)
     await asyncio.wait_for(stack.close(), 0.5)
     assert not stack._writes
+
+
+async def test_the_remote_session_is_reused_then_closed(remote):
+    stack = CacheStack(None, RemoteCache(REMOTE_URL))
+    assert not remote.opened  # nothing is imported nor opened before the first call
+    await stack.get(LINK)
+    await stack.put(LINK, FINAL)
+    await stack.close()
+    assert remote.methods == ["GET", "POST"]
+    assert remote.opened == [{"discard_cookies": True}] and remote.closed == 1
 
 
 @pytest.mark.parametrize(

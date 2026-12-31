@@ -9,7 +9,10 @@ Service unifié de contournement de protections web : **compatible FlareSolverr*
 - Base URL par défaut : `http://<hôte>:8191` (dans l'image Docker : `0.0.0.0:8191`).
 - Un *fast-path* HTTP (curl_cffi) tente d'abord la requête ; en cas de challenge, on bascule
   sur un navigateur réel (nodriver). Pour éviter l'attente du lancement, un navigateur neuf est
-  préchauffé d'avance (`TURNSOLVER_WARM_BROWSERS`, `0` pour ne lancer qu'à la demande).
+  préchauffé d'avance, puis fermé après 5 min sans activité navigateur. Deux interrupteurs :
+  - `TURNSOLVER_WARM_BROWSERS=0` désactive complètement le préchauffage (lancement à la demande) ;
+  - `TURNSOLVER_WARM_IDLE_SECONDS=0` garde le navigateur préchauffé en permanence (comportement
+    d'avant la 0.2.0).
 
 > **Déploiement** : l'image tourne en navigateur **non-headless sous Xvfb** (Cloudflare
 > Turnstile refuse un navigateur headless). Lancez-la avec `--shm-size=512m` minimum
@@ -51,7 +54,7 @@ Réponse :
   },
   "startTimestamp": 1700000000000,
   "endTimestamp": 1700000000500,
-  "version": "0.1.2"
+  "version": "0.2.0"
 }
 ```
 
@@ -89,7 +92,7 @@ curl -s -X POST http://HOTE:8191/v1 -H 'Content-Type: application/json' -d '{"cm
 ```
 
 ### `GET /health`
-`{"status":"ok","version":"0.1.2","addons":["turnstile","dlprotect","loadix"]}`
+`{"status":"ok","version":"0.2.0","addons":["turnstile","dlprotect","loadix"]}`
 
 ### `GET /metrics`
 Format Prometheus : `turnsolver_requests` (counter, labels `cmd`/`status`/`path`),
@@ -229,7 +232,8 @@ Pas de route HTTP : c'est le **solveur** (détection visuelle + clic) utilisé e
 | `TURNSOLVER_NO_SANDBOX` | `false` | **`true`** | `--no-sandbox` (conteneur) |
 | `TURNSOLVER_PROXY_URL` | — | | Proxy par défaut (`http://[user:pass@]hôte:port`) |
 | `TURNSOLVER_BROWSER_BIN` | — | `/usr/bin/chromium` | Binaire du navigateur |
-| `TURNSOLVER_WARM_BROWSERS` | `1` | | Navigateurs préchauffés, au plus `MAX_BROWSERS - 1` (`0` : aucun) |
+| `TURNSOLVER_WARM_BROWSERS` | `1` | | Navigateurs préchauffés, au plus `MAX_BROWSERS - 1` (`0` : préchauffage désactivé) |
+| `TURNSOLVER_WARM_IDLE_SECONDS` | `300` | | Ferme les navigateurs préchauffés après ce délai sans activité navigateur, pour libérer la RAM (vérifié toutes les 30 s) ; la requête suivante attend alors un lancement. `0` : jamais, ils restent en permanence |
 | `TURNSOLVER_DLPROTECT_CACHE_ENABLED` | `true` | | Cache local des liens résolus |
 | `TURNSOLVER_DLPROTECT_CACHE_DIR` | `/data/dlprotect-cache` | | Dossier du cache (vide : désactivé) |
 | `TURNSOLVER_DLPROTECT_CACHE_TTL_HOURS` | `24` | | Durée de vie d'une entrée (`0` : illimitée) |
@@ -244,7 +248,7 @@ Pas de route HTTP : c'est le **solveur** (détection visuelle + clic) utilisé e
 
 ```bash
 docker run -d --name turnsolver -p 8191:8191 --shm-size=512m \
-  --restart unless-stopped ghcr.io/cerede2000/turnsolver:0.1.2
+  --restart unless-stopped ghcr.io/cerede2000/turnsolver:0.2.0
 ```
 
 - **`--shm-size`** est requis (Chromium non-headless) : `512m`, ou `1g` avec `MAX_BROWSERS=3`.

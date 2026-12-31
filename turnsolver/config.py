@@ -32,8 +32,12 @@ class Settings(BaseSettings):
     # May embed credentials, hence excluded from repr.
     proxy_url: str | None = Field(None, repr=False)
     browser_bin: Path | None = None
-    # Idle browsers launched ahead of the requests, at most max_browsers - 1 (0: none).
+    # Idle browsers launched ahead of the requests, at most max_browsers - 1.
+    # 0: no warm-up at all, every browser is launched on demand.
     warm_browsers: int = Field(1, ge=0)
+    # Close the warm browsers after this long without any browser in use, to free their
+    # memory; the next request waits for a launch. 0: never, they stay for ever.
+    warm_idle_seconds: int = Field(300, ge=0)
     # dl-protect cache of resolved links. An empty directory also turns it off.
     dlprotect_cache_enabled: bool = True
     dlprotect_cache_dir: Path | None = Path("/data/dlprotect-cache")

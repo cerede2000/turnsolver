@@ -85,7 +85,7 @@ curl -s http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
   },
   "startTimestamp": 1700000000000,
   "endTimestamp": 1700000000450,
-  "version": "0.1.0"
+  "version": "0.2.0"
 }
 ```
 
@@ -260,7 +260,8 @@ Tout se règle par variables d'environnement (aucun fichier `.env` n'est lu par 
 | `TURNSOLVER_SESSION_TTL_MINUTES` | `30` | Durée de vie d'une session sans TTL explicite |
 | `TURNSOLVER_MAX_TIMEOUT_MS` | `180000` | Plafond du `maxTimeout` d'une requête |
 | `TURNSOLVER_NO_SANDBOX` | `false` | Lance le navigateur avec `--no-sandbox` (automatique en root ; `true` dans l'image) |
-| `TURNSOLVER_WARM_BROWSERS` | `1` | Navigateurs préchauffés, au plus `MAX_BROWSERS - 1` (`0` : aucun) |
+| `TURNSOLVER_WARM_BROWSERS` | `1` | Navigateurs préchauffés, au plus `MAX_BROWSERS - 1` (`0` : préchauffage désactivé) |
+| `TURNSOLVER_WARM_IDLE_SECONDS` | `300` | Fermeture des navigateurs préchauffés après ce délai sans activité (`0` : jamais) |
 | `TURNSOLVER_DLPROTECT_CACHE_ENABLED` | `true` | Cache local dl-protect |
 | `TURNSOLVER_DLPROTECT_CACHE_DIR` | `/data/dlprotect-cache` | Dossier du cache, un fichier JSON par lien (vide : désactivé) |
 | `TURNSOLVER_DLPROTECT_CACHE_TTL_HOURS` | `24` | Durée de vie d'une entrée (`0` : illimitée) |
@@ -289,7 +290,7 @@ Avec Compose, réglez `shm_size` (voir `docker-compose.yml`).
 `GET /health` :
 
 ```json
-{"status": "ok", "version": "0.1.0", "addons": ["dlprotect", "turnstile", "loadix"]}
+{"status": "ok", "version": "0.2.0", "addons": ["dlprotect", "turnstile", "loadix"]}
 ```
 
 `addons` liste ceux réellement chargés (un addon dont l'enregistrement échoue est désactivé
@@ -404,7 +405,9 @@ circulaire empêche le démarrage.
   ensuite.
 - **Préchauffage** : `TURNSOLVER_WARM_BROWSERS` navigateurs (1 par défaut) sont lancés
   d'avance et remplacés dès qu'ils sont pris, sans jamais dépasser `MAX_BROWSERS` ni faire
-  attendre une requête. Au repos, ce sont les seuls à tourner (`0` : aucun).
+  attendre une requête. Ils sont fermés après `TURNSOLVER_WARM_IDLE_SECONDS` (300 par défaut)
+  sans activité navigateur, et la requête suivante attend alors un lancement. `WARM_BROWSERS=0`
+  désactive le préchauffage ; `WARM_IDLE_SECONDS=0` le garde en permanence.
 - **Headless** par défaut en exécution native ; l'image Docker tourne non-headless sous Xvfb.
 - **Nettoyage** : toutes les 30 s, les sessions expirées sont purgées et les processus
   navigateur orphelins de turnsolver sont tués.

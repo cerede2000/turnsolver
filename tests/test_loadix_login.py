@@ -28,6 +28,7 @@ class FakeApi:
         self.logins = list(logins) or [(200, {"accessToken": "access", "user": {"id": 1}})]
         self.posts = []
         self.inits = []
+        self.set_cookies = {"refresh": "r1"}
 
     def session(self, **init):
         api = self
@@ -50,7 +51,8 @@ class FakeApi:
                 else:
                     status, data = api.logins.pop(0)
                     if status == 200:
-                        self.cookies.set("refresh", "r1", domain="api.example")
+                        for name, value in api.set_cookies.items():
+                            self.cookies.set(name, value, domain="api.example")
                 return type("Response", (), {"status_code": status, "json": lambda _: data})()
 
         return Session()
@@ -150,6 +152,15 @@ def test_email_login(fake_api, tokens, loadix_client, caplog):
     assert api.inits == [{"impersonate": "chrome"}]
     assert set(api.posts[0][2]) == {"Accept", "Content-Type", "Origin", "Referer"}
     assert "a@example.test" not in caplog.text and "s3cret-pw" not in caplog.text
+
+
+def test_empty_cookies_are_not_returned(fake_api, tokens, loadix_client):
+    api = fake_api()
+    api.set_cookies = {"cleared": "", "refresh": "r1"}
+    response = loadix_client.post(
+        "/loadix/login", json={"email": "a@example.test", "password": "pw"}
+    )
+    assert response.json()["refreshCookie"] == "refresh=r1"
 
 
 def test_refusal_and_nothing_is_kept(fake_api, tokens, loadix_client):
