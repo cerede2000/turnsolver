@@ -9,7 +9,8 @@ Service unifié de contournement de protections web : **compatible FlareSolverr*
 - Base URL par défaut : `http://<hôte>:8191` (dans l'image Docker : `0.0.0.0:8191`).
 - Un *fast-path* HTTP (curl_cffi) tente d'abord la requête ; en cas de challenge, on bascule
   sur un navigateur réel (nodriver). Pour éviter l'attente du lancement, un navigateur neuf est
-  préchauffé d'avance, puis fermé après 5 min sans activité navigateur. Deux interrupteurs :
+  préchauffé d'avance, puis fermé après 5 min sans activité navigateur. Avec `forceBrowser`,
+  `/v1` saute le fast-path et va directement au navigateur. Deux interrupteurs :
   - `TURNSOLVER_WARM_BROWSERS=0` désactive complètement le préchauffage (lancement à la demande) ;
   - `TURNSOLVER_WARM_IDLE_SECONDS=0` garde le navigateur préchauffé en permanence (comportement
     d'avant la 0.2.0).
@@ -37,6 +38,11 @@ Corps de requête (`cmd` est obligatoire) :
 | `proxy` | object | — | `{"url":"http://[user:pass@]hôte:port"}` |
 | `postData` | string | — | Corps pour `request.post` (obligatoire). Interdit en `request.get`. |
 | `returnOnlyCookies` | bool | `false` | Ne renvoyer que les cookies (allège la réponse) |
+| `forceBrowser` | bool | `false` | Aller directement au navigateur, sans fast-path, qu'il y ait un challenge ou non (pour une page qui exige JavaScript) |
+| `waitInSeconds` | number (s) | `0` | Chemin navigateur seulement : attente après le chargement et le challenge, avant de lire URL, contenu et cookies. Borné à `[0, 10]`, compris dans `maxTimeout`. Ne force pas le navigateur à lui seul |
+
+`forceBrowser` et `waitInSeconds` ne provoquent jamais d'erreur : `null` ou une valeur
+inexploitable vaut absent, et une attente hors bornes est ramenée dans les bornes.
 
 Réponse :
 
@@ -59,7 +65,8 @@ Réponse :
 ```
 
 - `message` = `"Challenge not detected!"` (résolu par le fast-path, sans navigateur) ou
-  `"Challenge solved!"` (passé par le navigateur).
+  `"Challenge solved!"` (passé par le navigateur, qui a exécuté le JavaScript de la page, avec
+  ou sans challenge).
 - **Codes HTTP** (convention FlareSolverr) : **`200`** si `status:"ok"`, **`500`** si
   `status:"error"` (ses clients attendent ce 500). Le détail est dans `message`.
 - Les valeurs soumises ne sont **jamais** renvoyées dans les messages d'erreur.
@@ -75,6 +82,12 @@ Exemples :
 # GET simple (fast-path si pas de challenge)
 curl -s -X POST http://HOTE:8191/v1 -H 'Content-Type: application/json' \
   -d '{"cmd":"request.get","url":"https://exemple.com"}'
+```
+
+```bash
+# Page qui exige JavaScript : navigateur d'emblée, puis 2 s d'attente
+curl -s -X POST http://HOTE:8191/v1 -H 'Content-Type: application/json' \
+  -d '{"cmd":"request.get","url":"https://exemple.com","forceBrowser":true,"waitInSeconds":2}'
 ```
 
 ```bash

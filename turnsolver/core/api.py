@@ -165,7 +165,9 @@ async def _solve(state: State, req: V1Request) -> tuple[Solution, str]:
 
 async def _run(state: State, req: V1Request, session) -> tuple[Solution, str]:
     ctx = state.make_context(session)
-    solution, path = await state.fast.fetch(req, ctx), "fast"
+    solution, path = None, "fast"
+    if not req.forceBrowser:
+        solution = await state.fast.fetch(req, ctx)
     if solution is None:
         solution, path = await state.engine.fetch(req, ctx), "browser"
     await ctx.hooks.emit("on_response", ctx=ctx, request=req, solution=solution)

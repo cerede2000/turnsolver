@@ -47,6 +47,8 @@ async def drive(browser: Browser, req: V1Request, ctx: SolveContext) -> Solution
         "post_navigate", ctx=ctx, request=req, page=page, status=getattr(page, "status", 200)
     )
     await run_solvers(page, getattr(page, "status", 200), ctx)
+    if req.waitInSeconds:  # lets the page's scripts run; maxTimeout still applies
+        await page.wait(req.waitInSeconds)
 
     content = await page.content()
     solution = Solution(
