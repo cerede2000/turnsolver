@@ -105,7 +105,10 @@ curl -s -X POST http://HOTE:8191/v1 -H 'Content-Type: application/json' -d '{"cm
 ```
 
 ### `GET /health`
-`{"status":"ok","version":"0.2.0","addons":["turnstile","dlprotect","loadix"]}`
+`{"status":"ok","version":"0.3.1","addons":["turnstile","dlprotect","loadix"],"max_browsers":2}`
+
+`max_browsers` est la valeur configurée de `TURNSOLVER_MAX_BROWSERS` : le nombre de
+résolutions navigateur simultanées, donc la concurrence maximale recommandée côté client.
 
 ### `GET /metrics`
 Format Prometheus : `turnsolver_requests` (counter, labels `cmd`/`status`/`path`),

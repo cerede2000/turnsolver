@@ -46,6 +46,9 @@ docker compose up -d --build
 curl http://127.0.0.1:8191/health
 ```
 
+L'image intègre son `HEALTHCHECK` : inutile de définir un bloc `healthcheck` dans Compose.
+`/health` renvoie aussi `max_browsers`, que les clients peuvent lire pour fixer leur concurrence.
+
 ## Documentation
 
 [docs/USAGE.md](docs/USAGE.md) : API, endpoints des addons, variables d'environnement,

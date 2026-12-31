@@ -7,16 +7,7 @@ services:
     # The image runs Chromium non-headless under Xvfb; it needs shared memory.
     shm_size: "1gb"
     restart: unless-stopped
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8191/health', timeout=4)"
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
+    # healthcheck intégré à l'image
     environment:
       # The warm browser is closed after this long without activity: less RAM at rest, but
       # the next request waits for a launch. "0": never close it.

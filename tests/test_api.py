@@ -23,7 +23,14 @@ def test_health(client):
         "status": "ok",
         "version": __version__,
         "addons": ["turnstile", "dlprotect", "loadix"],
+        "max_browsers": 2,
     }
+
+
+def test_health_reports_the_configured_max_browsers(monkeypatch):
+    monkeypatch.setenv("TURNSOLVER_MAX_BROWSERS", "5")
+    client = TestClient(build_app(Settings()))
+    assert client.get("/health").json()["max_browsers"] == 5
 
 
 def test_request_get_through_fake_engine(client, fake_curl, engine):

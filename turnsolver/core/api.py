@@ -77,7 +77,12 @@ def _now_ms() -> int:
 
 @router.get("/health")
 async def health(request: Request) -> dict:
-    return {"status": "ok", "version": __version__, "addons": request.app.state.addons}
+    return {
+        "status": "ok",
+        "version": __version__,
+        "addons": request.app.state.addons,
+        "max_browsers": request.app.state.settings.max_browsers,
+    }
 
 
 @router.get("/metrics")

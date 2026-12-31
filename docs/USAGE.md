@@ -314,11 +314,17 @@ Avec Compose, réglez `shm_size` (voir `docker-compose.yml`).
 `GET /health` :
 
 ```json
-{"status": "ok", "version": "0.2.0", "addons": ["dlprotect", "turnstile", "loadix"]}
+{"status": "ok", "version": "0.3.1", "addons": ["dlprotect", "turnstile", "loadix"], "max_browsers": 2}
 ```
 
 `addons` liste ceux réellement chargés (un addon dont l'enregistrement échoue est désactivé
 et journalisé).
+
+`max_browsers` est la valeur configurée de `TURNSOLVER_MAX_BROWSERS`. Un client peut le lire
+pour fixer sa concurrence, au lieu de la définir de son côté.
+
+L'image Docker intègre un `HEALTHCHECK` sur `/health` : un fichier Compose n'a pas besoin d'un
+bloc `healthcheck`.
 
 `GET /metrics` (format Prometheus) :
 
