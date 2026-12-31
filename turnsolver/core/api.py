@@ -172,7 +172,9 @@ async def _solve(state: State, req: V1Request) -> tuple[Solution, str]:
 
 async def _run(state: State, req: V1Request, session) -> tuple[Solution, str]:
     ctx = state.make_context(session)
-    solution, path = await state.fast.fetch(req, ctx), "fast"
+    solution, path = None, "fast"
+    if not req.forceBrowser:
+        solution = await state.fast.fetch(req, ctx)
     if solution is None:
         # The plain fast path hit a challenge. Before paying for a browser, try a
         # cached cf_clearance earned earlier for this host; if it is gone or stale the

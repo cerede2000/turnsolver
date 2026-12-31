@@ -26,6 +26,8 @@ Contrat compatible FlareSolverr : `POST /v1` avec un corps JSON.
 | `cookies` | liste d'objets | Cookies à envoyer ; `name` obligatoire, `value`, `domain`, `path` facultatifs |
 | `proxy` | objet | `{"url": "...", "username": "...", "password": "..."}` ; schémas `http`, `https`, `socks4`, `socks5` |
 | `returnOnlyCookies` | booléen | Vide `headers` et `response` dans la solution |
+| `forceBrowser` | booléen | Va directement au navigateur, sans le chemin rapide |
+| `waitInSeconds` | nombre (s) | Attente du navigateur avant de lire la page, de 0 à 10 |
 
 ### request.get
 
@@ -33,6 +35,25 @@ Contrat compatible FlareSolverr : `POST /v1` avec un corps JSON.
 curl -s http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
   -d '{"cmd": "request.get", "url": "https://example.com/", "maxTimeout": 60000}'
 ```
+
+### forceBrowser et waitInSeconds
+
+Sans écran anti-robot, le chemin rapide répond et le JavaScript de la page n'est jamais
+exécuté. `forceBrowser` impose le navigateur, challenge ou non ; `waitInSeconds` laisse
+ensuite aux scripts le temps de compléter la page.
+
+```sh
+curl -s http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
+  -d '{"cmd": "request.get", "url": "https://example.com/", "forceBrowser": true, "waitInSeconds": 2}'
+```
+
+- L'attente suit le chargement et la résolution d'un éventuel challenge ; l'URL, le contenu
+  et les cookies sont lus après elle.
+- Elle est ramenée entre 0 et 10 s et comprise dans `maxTimeout` : si le délai expire
+  pendant l'attente, la réponse est l'erreur `Timeout after ...` habituelle.
+- Seule, elle ne force pas le navigateur : elle est sans effet quand le chemin rapide répond.
+- Les deux champs valent aussi pour `request.post` et les sessions.
+- Ils ne provoquent jamais d'erreur : `null` ou une valeur inexploitable vaut absent.
 
 ### request.post
 
@@ -43,8 +64,8 @@ curl -s http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
 
 ### Sessions
 
-Une session conserve cookies, user-agent, proxy et, dès qu'un challenge l'impose, son
-propre navigateur.
+Une session conserve cookies, user-agent, proxy et, dès qu'un challenge ou `forceBrowser`
+l'impose, son propre navigateur.
 
 ```sh
 # créer (session et session_ttl_minutes sont facultatifs)
@@ -100,7 +121,8 @@ curl -s http://127.0.0.1:8191/v1 -H 'Content-Type: application/json' \
 | `version` | Toujours |
 
 `message` vaut `Challenge not detected!` quand le chemin rapide a suffi, et
-`Challenge solved!` dès que le navigateur a été utilisé. Les erreurs répondent en HTTP
+`Challenge solved!` dès que le navigateur a été utilisé, avec ou sans challenge
+(`forceBrowser`). Les erreurs répondent en HTTP
 **500** (comme FlareSolverr), avec `status: "error"` et un `message` commençant par `Error:`.
 `solution.status` est le code HTTP du site visé, indépendant de celui du service.
 
@@ -400,7 +422,8 @@ circulaire empêche le démarrage.
 
 ## Légèreté et performances
 
-- **Chemin rapide** : chaque requête `/v1` passe d'abord par `curl_cffi`, sans navigateur.
+- **Chemin rapide** : une requête `/v1` passe d'abord par `curl_cffi`, sans navigateur,
+  sauf avec `forceBrowser`.
 - **Pool borné** : `TURNSOLVER_MAX_BROWSERS` limite les processus Chromium ; les requêtes
   en trop attendent un créneau, dans la limite de leur délai.
 - **Navigateur jetable** : hors session, chaque usage reçoit un navigateur neuf, détruit

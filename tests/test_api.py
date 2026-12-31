@@ -48,6 +48,125 @@ def test_fast_path_skips_the_engine(client, engine):
     assert engine.requests == []
 
 
+def browser_client(page_factory=FakePage, **settings):
+    """An app on a FakeEngine, and the pages its browsers showed."""
+    pages = []
+
+    def browser():
+        pages.append(page_factory())
+        return FakeBrowser(pages[-1])
+
+    return TestClient(build_app(Settings(**settings), engine=FakeEngine(browser))), pages
+
+
+def test_force_browser_skips_the_fast_path(client, fake_curl, engine):
+    body = v1(client, cmd="request.get", url="http://example.test/", forceBrowser=True).json()
+    assert body["message"] == "Challenge solved!"
+    assert fake_curl.calls == []
+    assert len(engine.requests) == 1
+    assert 'path="browser",status="ok"} 1.0' in client.get("/metrics").text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"forceBrowser": False}, {"forceBrowser": None}, {"waitInSeconds": 5}],
+)
+def test_only_force_browser_leaves_the_fast_path(client, fake_curl, engine, extra):
+    body = v1(client, cmd="request.get", url="http://example.test/", **extra).json()
+    assert body["message"] == "Challenge not detected!"
+    assert len(fake_curl.calls) == 1
+    assert engine.requests == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "waits"),
+    [
+        ("2", [2]),
+        ("10", [10]),
+        ("99", [10]),
+        ("1e400", [10]),
+        ("Infinity", [10]),
+        ("0", []),
+        ("-3", []),
+        ("-Infinity", []),
+        ("NaN", []),
+        ("null", []),
+        ('"soon"', []),
+        ("[2]", []),
+        ("{}", []),
+    ],
+)
+def test_wait_is_applied_and_bounded(fake_curl, raw, waits):
+    client, pages = browser_client()
+    # A raw body: NaN and Infinity cannot be sent through ``json=``.
+    fields = '"cmd": "request.get", "url": "http://x", "forceBrowser": true'
+    body = client.post("/v1", content=f'{{{fields}, "waitInSeconds": {raw}}}').json()
+    assert body["status"] == "ok", body["message"]
+    assert pages[0].waits == waits
+
+
+@pytest.mark.parametrize("value", ["soon", [], {}, 7])
+def test_unusable_force_browser_is_not_an_error(client, engine, value):
+    body = v1(client, cmd="request.get", url="http://example.test/", forceBrowser=value).json()
+    assert body["status"] == "ok"
+    assert engine.requests == []
+
+
+class LatePage(FakePage):
+    """The challenge clears on the first wait; the scripts finish on the second."""
+
+    def __init__(self):
+        super().__init__(contents=[CHALLENGE_HTML, NORMAL_HTML, "<p>late</p>"])
+
+    async def wait(self, seconds):
+        await super().wait(seconds)
+        if len(self.waits) == 2:
+            self.url = "http://x/late"
+            self.cookie_list.append({"name": "late", "value": "1"})
+
+
+def test_wait_comes_after_the_challenge_and_before_the_page_is_read(fake_curl):
+    fake_curl.challenge()
+    client, pages = browser_client(LatePage)
+    solution = v1(client, cmd="request.get", url="http://x", waitInSeconds=3).json()["solution"]
+    assert pages[0].waits == [0.5, 3]
+    assert solution["response"] == "<p>late</p>"
+    assert solution["url"] == "http://x/late"
+    assert solution["cookies"] == [{"name": "late", "value": "1"}]
+
+
+class SleepingPage(FakePage):
+    async def wait(self, seconds):
+        await asyncio.sleep(seconds)
+
+
+def test_wait_counts_in_max_timeout(fake_curl):
+    client, _ = browser_client(SleepingPage)
+    response = v1(
+        client,
+        cmd="request.get",
+        url="http://x",
+        forceBrowser=True,
+        waitInSeconds=5,
+        maxTimeout=1000,
+    )
+    assert response.status_code == 500
+    assert "Timeout after 1.0 seconds" in response.json()["message"]
+
+
+def test_force_browser_and_wait_with_post_and_sessions(fake_curl):
+    client, pages = browser_client()
+    extra = {"url": "http://example.test/", "forceBrowser": True, "waitInSeconds": 2}
+    posted = v1(client, cmd="request.post", postData="a=1", **extra).json()
+    kept = v1(client, cmd="request.get", session="s1", **extra).json()
+    assert posted["message"] == kept["message"] == "Challenge solved!"
+    assert [page.waits for page in pages] == [[2], [2]]
+    assert fake_curl.calls == []
+    # The session keeps the browser's user agent for its later fast requests.
+    v1(client, cmd="request.get", url="http://example.test/", session="s1")
+    assert fake_curl.calls[-1]["headers"]["User-Agent"] == FAKE_USER_AGENT
+
+
 def test_post_goes_through_a_form_page(fake_curl):
     browsers = []
 

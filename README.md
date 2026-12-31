@@ -2,7 +2,8 @@
 
 Service compatible avec l'API FlareSolverr (`POST /v1`), extensible par addons.
 Il tente d'abord un chemin rapide sans navigateur (`curl_cffi`, empreinte TLS de Chrome)
-et ne lance Chromium (piloté par `nodriver`) que si la réponse est une page de challenge.
+et ne lance Chromium (piloté par `nodriver`) que si la réponse est une page de challenge,
+ou si la requête le demande (`forceBrowser`).
 
 L'API n'a **aucune authentification** : ne l'exposez pas hors d'un réseau de confiance.
 
@@ -17,6 +18,7 @@ L'API n'a **aucune authentification** : ne l'exposez pas hors d'un réseau de co
   | sessions                      hooks           |
   | moteur : curl_cffi --challenge--> nodriver    |
   |                        (pool borné Chromium)  |
+  |          forceBrowser : nodriver d'emblée     |
   +-----------------------+-----------------------+
                           |
        +------------------+------------------+

@@ -8,7 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from turnsolver.app import build_app
 from turnsolver.config import Settings
 from turnsolver.core.dto import V1Request
 from turnsolver.core.engine.browser import NodriverPool, list_processes
@@ -48,6 +50,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/slow":
             time.sleep(1)
+        if self.path == "/js":
+            # The expected text is assembled at run time: it is not in the source.
+            return self._send(
+                '<div id="out"></div><script>setTimeout(() => {'
+                'document.getElementById("out").textContent = ["built", "by", "script"].join("-")'
+                "}, 1000)</script>"
+            )
         self._send(f"got {self.headers.get('Cookie')}")
 
     def do_POST(self):
@@ -96,4 +105,17 @@ async def test_get_post_and_cleanup(server, make_ctx):
         assert "posted c=3" in await page.content()
 
     assert pool.in_use == 0
+    assert own_processes() == []
+
+
+def test_v1_force_browser_and_wait_run_the_page_scripts(server):
+    # Through /v1: ``pool.fetch`` alone would never take the fast path.
+    body = {"cmd": "request.get", "url": server + "js", "waitInSeconds": 2}
+    with TestClient(build_app(Settings(browser_bin=BROWSER, max_browsers=1))) as client:
+        fast = client.post("/v1", json=body).json()
+        forced = client.post("/v1", json={**body, "forceBrowser": True}).json()
+    assert fast["message"] == "Challenge not detected!"
+    assert "built-by-script" not in fast["solution"]["response"]
+    assert forced["message"] == "Challenge solved!"
+    assert "built-by-script" in forced["solution"]["response"]
     assert own_processes() == []
