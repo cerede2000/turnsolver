@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from turnsolver import __version__
 from turnsolver.config import Settings
 from turnsolver.core import api
+from turnsolver.core.clearance_cache import ClearanceCache
 from turnsolver.core.engine.base import Engine, SolveContext
 from turnsolver.core.engine.browser import NodriverPool
 from turnsolver.core.engine.fast import FastHTTP
@@ -52,6 +53,7 @@ def build_app(settings: Settings | None = None, *, engine: Engine | None = None)
         while True:
             try:
                 await sessions.purge_expired()
+                await state.clearance.purge()
                 await pool.reap()
                 for resolver in list(state.resolvers.values()):
                     if purge := getattr(resolver, "purge", None):
@@ -88,6 +90,7 @@ def build_app(settings: Settings | None = None, *, engine: Engine | None = None)
     state.pool = pool
     state.engine = engine or pool
     state.fast = FastHTTP(settings)
+    state.clearance = ClearanceCache(settings)
     state.metrics = api.Metrics(lambda: pool.in_use, lambda: pool.ready)
 
     def make_context(session: Session | None = None) -> SolveContext:

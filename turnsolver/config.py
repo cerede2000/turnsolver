@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     # May embed credentials, hence excluded from repr.
     dlprotect_remote_cache_url: str | None = Field(None, repr=False)
     dlprotect_remote_cache_timeout_s: float = Field(5.0, gt=0)
+    # In-memory cache of Cloudflare clearance cookies, keyed by (host, proxy). After a
+    # browser solve, a later GET to the same host replays cf_clearance on the fast path
+    # instead of launching a browser. Bound to the user agent that earned it; never used
+    # for POST. Nothing is written to disk and nothing survives a restart.
+    clearance_cache_enabled: bool = True
+    clearance_cache_ttl_seconds: int = Field(1800, ge=0)  # 0: entries never expire
+    clearance_cache_max_entries: int = Field(1000, ge=0)  # 0: unlimited
+    # Click the Turnstile checkbox at DOM coordinates (getBoundingClientRect) first,
+    # falling back to visual detection when no iframe/rect is found.
+    turnstile_dom_click: bool = True
 
     @field_validator("addons_enabled", mode="before")
     @classmethod

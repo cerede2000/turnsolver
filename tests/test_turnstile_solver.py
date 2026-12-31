@@ -77,3 +77,45 @@ async def test_solver_leaves_other_challenges_alone(make_ctx):
     page = WidgetPage(present=False)
     await TurnstileSolver().solve(page, make_ctx())
     assert page.clicks == [] and page.waits == []
+
+
+class BothPage(WidgetPage):
+    """Carries a DOM rect *and* a vision box, at different spots, to tell the paths apart."""
+
+    DOM_RECT = {"x": 100, "y": 200, "w": 300, "h": 65}
+    DOM_CLICK = (100 + 22, 200 + 65 / 2)
+
+    async def eval_js(self, script):
+        self.scripts.append(script)
+        if "getBoundingClientRect" in script:
+            return self.DOM_RECT
+        if "innerWidth" in script:
+            return {"w": 640, "h": 400}
+        return self.present
+
+
+async def test_dom_path_is_preferred_over_vision():
+    page = BothPage()
+    assert await solve_turnstile_checkbox(page, dom_click=True)
+    assert page.clicks[0] == pytest.approx(BothPage.DOM_CLICK)
+
+
+async def test_vision_is_used_when_dom_click_is_disabled():
+    page = BothPage()
+    assert await solve_turnstile_checkbox(page, dom_click=False)
+    assert page.clicks[0] == pytest.approx(EXPECTED_CLICK, abs=2)
+
+
+async def test_falls_back_to_vision_when_the_iframe_is_not_in_the_dom():
+    class NoRectPage(WidgetPage):
+        async def eval_js(self, script):
+            self.scripts.append(script)
+            if "getBoundingClientRect" in script:
+                return None
+            if "innerWidth" in script:
+                return {"w": 640, "h": 400}
+            return self.present
+
+    page = NoRectPage()
+    assert await solve_turnstile_checkbox(page, dom_click=True)
+    assert page.clicks[0] == pytest.approx(EXPECTED_CLICK, abs=2)

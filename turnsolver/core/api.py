@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Request, Response
@@ -22,7 +23,13 @@ from starlette.datastructures import State
 
 from turnsolver import __version__
 from turnsolver.core.dto import MIN_TIMEOUT_MS, Solution, V1Request, V1Response
-from turnsolver.core.engine.base import EngineError, merge_cookies, parse_proxy
+from turnsolver.core.engine.base import (
+    EngineError,
+    SolveContext,
+    merge_cookies,
+    parse_proxy,
+    request_proxy,
+)
 from turnsolver.logging import get_logger, redact_text
 
 router = APIRouter()
@@ -167,9 +174,99 @@ async def _run(state: State, req: V1Request, session) -> tuple[Solution, str]:
     ctx = state.make_context(session)
     solution, path = await state.fast.fetch(req, ctx), "fast"
     if solution is None:
-        solution, path = await state.engine.fetch(req, ctx), "browser"
+        # The plain fast path hit a challenge. Before paying for a browser, try a
+        # cached cf_clearance earned earlier for this host; if it is gone or stale the
+        # browser solves, and its clearance is stored for next time (GET only).
+        cached = await _replay_clearance(state, req, ctx)
+        if cached is not None:
+            solution, path = cached, "cache"
+        else:
+            solution, path = await state.engine.fetch(req, ctx), "browser"
+            await _store_clearance(state, req, ctx, solution)
     await ctx.hooks.emit("on_response", ctx=ctx, request=req, solution=solution)
     return solution, path
+
+
+@dataclass
+class _ClearanceReplay:
+    """A stand-in session carrying just what the fast path reads, so a replay sends
+    the exact cookie and user agent the clearance was issued for."""
+
+    user_agent: str
+    cookies: list[dict] | None
+    proxy: dict | None
+
+
+def _clearance_key(state: State, req: V1Request, ctx: SolveContext) -> tuple[str, str] | None:
+    """``(host, proxy_id)`` for the cache, or None when it does not apply.
+
+    ``proxy_id`` is the proxy server only (never its credentials), so an entry is
+    bound to its host and proxy and cannot leak across either.
+    """
+    cache = getattr(state, "clearance", None)
+    if cache is None or not cache.enabled or req.cmd != "request.get":
+        return None
+    host = urlsplit(req.url or "").hostname or ""
+    if not host:
+        return None
+    try:
+        proxy = request_proxy(req, ctx)
+    except EngineError:
+        return None
+    return host, (proxy.server if proxy else "")
+
+
+def _fixed_ua(ctx: SolveContext) -> str | None:
+    """A session's pinned user agent, if any: the cache must respect it."""
+    session = ctx.session
+    return session.user_agent if session and session.user_agent else None
+
+
+async def _replay_clearance(state: State, req: V1Request, ctx: SolveContext) -> Solution | None:
+    """Replay a cached clearance on the fast path; None on miss or a fresh challenge."""
+    key = _clearance_key(state, req, ctx)
+    if key is None:
+        return None
+    host, proxy_id = key
+    cache = state.clearance
+    entry = await cache.get(host, proxy_id, _fixed_ua(ctx))
+    if entry is None:
+        return None
+    replay_ctx = SolveContext(
+        ctx.settings,
+        ctx.logger,
+        ctx.hooks,
+        ctx.solvers,
+        _ClearanceReplay(
+            user_agent=entry.user_agent,
+            cookies=[entry.cookie],
+            proxy=ctx.session.proxy if ctx.session else req.proxy,
+        ),
+    )
+    solution = await state.fast.fetch(req, replay_ctx)
+    if solution is None:  # the cached clearance no longer passes: drop it
+        await cache.invalidate(host, proxy_id)
+    return solution
+
+
+async def _store_clearance(
+    state: State, req: V1Request, ctx: SolveContext, solution: Solution
+) -> None:
+    """Keep the cf_clearance a browser solve earned, bound to its user agent (GET only)."""
+    key = _clearance_key(state, req, ctx)
+    if key is None:
+        return
+    cookie = next(
+        (c for c in solution.cookies if c.get("name") == "cf_clearance" and c.get("value")),
+        None,
+    )
+    if cookie is None:
+        return
+    fixed = _fixed_ua(ctx)
+    if fixed is not None and fixed != solution.userAgent:
+        return  # never cache a clearance whose UA conflicts with the session's
+    host, proxy_id = key
+    await state.clearance.put(host, proxy_id, cookie, solution.userAgent)
 
 
 async def _sessions(state: State, req: V1Request) -> dict:

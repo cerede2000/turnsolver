@@ -1,0 +1,112 @@
+"""The clearance cache wired into ``api._run``: store after a browser solve, replay
+on the fast path, invalidate a stale clearance, and never touch the cache for POST.
+
+No network and no browser: a fake fast path and a fake engine stand in. The fake
+fast path returns a Solution only when the context carries the browser's user agent,
+which is exactly what a cache replay injects, so a hit is distinguishable from the
+plain first attempt."""
+
+from types import SimpleNamespace
+
+from turnsolver.config import Settings
+from turnsolver.core.api import _run
+from turnsolver.core.clearance_cache import ClearanceCache
+from turnsolver.core.dto import Solution, V1Request
+from turnsolver.core.engine.base import SolveContext
+from turnsolver.core.hooks import HookBus
+from turnsolver.logging import get_logger
+
+BROWSER_UA = "Mozilla/5.0 (Browser) Chrome/131.0.0.0"
+CF_COOKIE = {"name": "cf_clearance", "value": "xyz", "domain": "example.test", "path": "/"}
+REPLAYED = Solution(
+    url="http://example.test/page",
+    status=200,
+    headers={},
+    response="ok",
+    cookies=[],
+    userAgent=BROWSER_UA,
+)
+BROWSER_SOLUTION = Solution(
+    url="http://example.test/page",
+    status=200,
+    headers={},
+    response="<html>ok</html>",
+    cookies=[CF_COOKIE],
+    userAgent=BROWSER_UA,
+)
+
+
+class FakeFast:
+    """Plain attempts (no fixed UA) are a challenge; a replay carrying ``replay_ua`` passes."""
+
+    def __init__(self, replay_ua=None):
+        self.replay_ua = replay_ua
+        self.user_agents: list[str | None] = []
+
+    async def fetch(self, req, ctx):
+        ua = getattr(ctx.session, "user_agent", None) if ctx.session else None
+        self.user_agents.append(ua)
+        if self.replay_ua is not None and ua == self.replay_ua:
+            return REPLAYED
+        return None
+
+
+class FakeEngine:
+    def __init__(self):
+        self.calls = 0
+
+    async def fetch(self, req, ctx):
+        self.calls += 1
+        return BROWSER_SOLUTION
+
+
+def make_state(fast, engine, cache):
+    def make_context(session=None):
+        return SolveContext(Settings(), get_logger("test"), HookBus(), [], session)
+
+    return SimpleNamespace(make_context=make_context, fast=fast, engine=engine, clearance=cache)
+
+
+def get_req():
+    return V1Request(cmd="request.get", url="http://example.test/page")
+
+
+async def test_browser_clearance_is_stored_then_replayed():
+    cache = ClearanceCache(Settings())
+    fast, engine = FakeFast(replay_ua=BROWSER_UA), FakeEngine()
+    state = make_state(fast, engine, cache)
+
+    _, path = await _run(state, get_req(), None)
+    assert path == "browser" and engine.calls == 1
+    assert await cache.get("example.test", "") is not None
+
+    _, path = await _run(state, get_req(), None)
+    assert path == "cache" and engine.calls == 1  # the browser was not launched again
+
+
+async def test_stale_clearance_is_invalidated_and_the_browser_runs():
+    cache = ClearanceCache(Settings())
+    fast, engine = FakeFast(replay_ua=None), FakeEngine()  # the replay is challenged too
+    state = make_state(fast, engine, cache)
+
+    await _run(state, get_req(), None)
+    assert await cache.get("example.test", "") is not None
+
+    _, path = await _run(state, get_req(), None)
+    assert path == "browser" and engine.calls == 2
+    assert BROWSER_UA in fast.user_agents  # a replay was attempted before the browser
+
+
+async def test_post_never_reads_or_writes_the_cache():
+    cache = ClearanceCache(Settings())
+    fast, engine = FakeFast(replay_ua=BROWSER_UA), FakeEngine()
+    state = make_state(fast, engine, cache)
+    post = V1Request(cmd="request.post", url="http://example.test/f", postData="a=1")
+
+    _, path = await _run(state, post, None)
+    assert path == "browser" and engine.calls == 1
+    assert cache.count() == 0  # a POST browser solve stores nothing
+
+    await cache.put("example.test", "", CF_COOKIE, BROWSER_UA)
+    _, path = await _run(state, post, None)
+    assert path == "browser" and engine.calls == 2  # the entry is ignored for POST

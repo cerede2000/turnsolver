@@ -136,7 +136,9 @@ async def _solve_widget(page: Page, ctx: SolveContext) -> bool:
                     next_click = poll
             previous = image
         if next_click is not None and poll >= next_click and clicks < _MAX_CLICKS:
-            if await solve_turnstile_checkbox(page, logger=ctx.logger, attempts=1):
+            if await solve_turnstile_checkbox(
+                page, logger=ctx.logger, attempts=1, dom_click=ctx.settings.turnstile_dom_click
+            ):
                 clicks += 1
                 next_click = poll + _CLICK_SPACING_POLLS
             else:  # not painted any more, or the click failed

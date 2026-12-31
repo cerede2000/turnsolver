@@ -1,6 +1,6 @@
 [project]
 name = "turnsolver"
-version = "0.2.1"
+version = "0.3.0.dev0"
 description = "FlareSolverr-compatible /v1 service with a modular addon system"
 readme = "README.md"
 requires-python = ">=3.11"
