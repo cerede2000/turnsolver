@@ -1,9 +1,10 @@
 """Click the Turnstile checkbox at its on-screen position.
 
 The checkbox lives in a cross-origin iframe the DOM cannot reach *inside*, but the
-iframe element itself is in the page, so its box can be read with
-``getBoundingClientRect`` (DOM path, preferred) or found on a screenshot (vision
-path, the fallback). Either way the click is a real mouse event: ``Page.click`` is
+iframe element itself is in the page, so its box can be found on a screenshot
+(vision path, the robust default) or read with ``getBoundingClientRect`` (DOM path,
+opt-in via ``dom_click``, vision as its fallback). Either way the click is a real
+mouse event: ``Page.click`` is
 CDP ``Input.dispatchMouseEvent``, whose coordinates are CSS (viewport) pixels.
 ``getBoundingClientRect`` already returns CSS pixels, so the DOM path needs no
 devicePixelRatio scaling; the vision path works in screenshot pixels and scales.
@@ -71,7 +72,7 @@ async def solve_turnstile_checkbox(
     logger: logging.Logger | None = None,
     attempts: int = 4,
     settle: float = 8.0,
-    dom_click: bool = True,
+    dom_click: bool = False,
 ) -> bool:
     """Click the widget's checkbox. True once a click has been sent.
 

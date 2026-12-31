@@ -31,7 +31,7 @@ class DomPage(FakePage):
 
 async def test_dom_rect_is_clicked_in_css_pixels():
     page = DomPage()
-    assert await solve_turnstile_checkbox(page)
+    assert await solve_turnstile_checkbox(page, dom_click=True)
     assert len(page.clicks) == 1
     assert page.clicks[0] == pytest.approx(EXPECTED)
 

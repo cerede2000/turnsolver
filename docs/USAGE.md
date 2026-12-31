@@ -258,6 +258,7 @@ Tout se règle par variables d'environnement (aucun fichier `.env` n'est lu par 
 | `TURNSOLVER_PROXY_URL` | vide | Proxy par défaut, identifiants possibles (`http://user:pass@hote:port`) |
 | `TURNSOLVER_BROWSER_BIN` | vide (détection par nodriver) | Chemin de Chrome/Chromium (`/usr/bin/chromium` dans l'image) |
 | `TURNSOLVER_BROWSER_ARGS` | vide | Flags Chromium supplémentaires, séparés par des espaces ; avancé ; ex. `--single-process` réduit d'environ 2x le nombre de process et la RAM mais EXPÉRIMENTAL : valider la résolution Turnstile avant de l'activer en production |
+| `TURNSOLVER_TURNSTILE_DOM_CLICK` | `false` | Localisation de la case Turnstile : `false` = détection visuelle OpenCV (robuste, validée live dl-protect/loadix) ; `true` = clic par coordonnées DOM avec repli vision — opt-in EXPÉRIMENTAL, à valider avant mise en production |
 | `TURNSOLVER_SESSION_TTL_MINUTES` | `30` | Durée de vie d'une session sans TTL explicite |
 | `TURNSOLVER_MAX_TIMEOUT_MS` | `180000` | Plafond du `maxTimeout` d'une requête |
 | `TURNSOLVER_NO_SANDBOX` | `false` | Lance le navigateur avec `--no-sandbox` (automatique en root ; `true` dans l'image) |

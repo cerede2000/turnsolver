@@ -58,9 +58,12 @@ class Settings(BaseSettings):
     clearance_cache_enabled: bool = True
     clearance_cache_ttl_seconds: int = Field(1800, ge=0)  # 0: entries never expire
     clearance_cache_max_entries: int = Field(1000, ge=0)  # 0: unlimited
-    # Click the Turnstile checkbox at DOM coordinates (getBoundingClientRect) first,
-    # falling back to visual detection when no iframe/rect is found.
-    turnstile_dom_click: bool = True
+    # How the Turnstile checkbox is located before the click. False (default): visual
+    # detection with OpenCV, robust and the only path validated live (dl-protect and
+    # loadix). True: click at DOM coordinates (getBoundingClientRect) first, vision as a
+    # fallback — opt-in and experimental (can click left of the real checkbox, which
+    # leaves dl-protect's #subButton disabled), validate before enabling in production.
+    turnstile_dom_click: bool = False
 
     @field_validator("addons_enabled", mode="before")
     @classmethod
